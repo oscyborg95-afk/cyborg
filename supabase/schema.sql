@@ -147,6 +147,7 @@ create table if not exists shipping_manifests (
   tracking_id     varchar not null,
   pdf_label_url   text,
   last_checkpoint varchar,
+  courier_branch  varchar, -- Trans Express branch holding the parcel (tracking API branch_name)
   created_at      timestamptz not null default now()
 );
 create unique index if not exists uq_shipping_manifests_order on shipping_manifests(order_id);
@@ -463,6 +464,7 @@ create index if not exists idx_orders_status on orders(order_status);
 create index if not exists idx_orders_created on orders(created_at desc);
 create index if not exists idx_manifests_order on shipping_manifests(order_id);
 create unique index if not exists uq_manifests_tracking on shipping_manifests(tracking_id);
+alter table shipping_manifests add column if not exists courier_branch varchar;
 
 -- Durable courier webhook inbox. fingerprint makes provider retries idempotent.
 create table if not exists courier_webhook_events (

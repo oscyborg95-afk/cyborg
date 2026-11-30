@@ -199,6 +199,16 @@ export function extractPublicTrackingHistory(payload: unknown): CourierHistoryRo
   });
 }
 
+/** The branch currently holding the parcel (order_details.branch_name), if given. */
+export function extractPublicTrackingBranch(payload: unknown): string | null {
+  const data = (payload as PublicTrackingResponse | null)?.data;
+  if (!Array.isArray(data)) return null;
+  const section = data.find((item) => item?.key === "order_details");
+  const details = Array.isArray(section?.value) ? section.value[0] : section?.value;
+  const branch = (details as { branch_name?: unknown } | null | undefined)?.branch_name;
+  return typeof branch === "string" && branch.trim() ? branch.trim() : null;
+}
+
 export function normalizeCourierHistory(
   trackingId: string,
   rows: CourierHistoryRow[]

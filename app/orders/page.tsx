@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import Link from "next/link";
 import { DISTRICTS, shippingFeeFor } from "@/lib/districts";
 import { makeTemplates } from "@/lib/templates";
@@ -37,6 +37,8 @@ import type {
   TrackingNotificationJob,
 } from "@/lib/types";
 import { Froggy } from "../components/froggy";
+import { BranchChip } from "../components/branch-chip";
+import { branchDisplayName, branchHue } from "@/lib/courier-branches";
 import { Button, Card } from "../components/ui";
 import { CityPicker } from "../components/city-picker";
 import { ItemsEditor } from "../components/items-editor";
@@ -203,6 +205,7 @@ export default function OrdersPage() {
   const [products, setProducts] = useState<Product[]>([]);
   const [salesAccounts, setSalesAccounts] = useState<SalesAccount[]>([]);
   const [salesAccountFilter, setSalesAccountFilter] = useState("all");
+  const [branchFilter, setBranchFilter] = useState("all");
   const [syncing, setSyncing] = useState(false);
   const [syncNote, setSyncNote] = useState<string | null>(null);
   const [msgTemplates, setMsgTemplates] = useState<MessageTemplates>({});
@@ -590,6 +593,9 @@ export default function OrdersPage() {
       if (statusFilter === "cancelled" && order.order_status !== "cancelled") return false;
       if (statusFilter === "unremitted" && !(order.order_status === "delivered" && !order.remitted_at)) return false;
       if (salesAccountFilter !== "all" && order.sales_account_id !== salesAccountFilter) return false;
+      const manifest = manifests.find((m) => m.order_id === order.id);
+      const branch = manifest?.courier_branch ? branchDisplayName(manifest.courier_branch) : "";
+      if (branchFilter !== "all" && branch !== branchFilter) return false;
 
       // 2. Date Filter
       if (!isDateInRange(order.created_at, datePreset, customStart, customEnd)) return false;
@@ -597,8 +603,8 @@ export default function OrdersPage() {
       // 3. Search query
       const q = search.trim().toLowerCase();
       if (!q) return true;
-      const manifest = manifests.find((m) => m.order_id === order.id);
       return [
+        branch,
         order.customer_name,
         order.phone_number,
         order.phone_2,
@@ -612,7 +618,19 @@ export default function OrdersPage() {
         .toLowerCase()
         .includes(q);
     });
-  }, [orders, manifests, statusFilter, salesAccountFilter, datePreset, customStart, customEnd, search]);
+  }, [orders, manifests, statusFilter, salesAccountFilter, branchFilter, datePreset, customStart, customEnd, search]);
+
+  // Branches that currently hold at least one of the loaded orders, busiest first.
+  const branchCounts = useMemo(() => {
+    const liveOrderIds = new Set(orders.map((order) => order.id));
+    const counts = new Map<string, number>();
+    for (const manifest of manifests) {
+      if (!manifest.courier_branch || !liveOrderIds.has(manifest.order_id)) continue;
+      const name = branchDisplayName(manifest.courier_branch);
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  }, [orders, manifests]);
 
   const filteredTotalCod = useMemo(() => {
     return filteredOrders.reduce((sum, o) => sum + Number(o.total_cod || 0), 0);
@@ -647,11 +665,12 @@ export default function OrdersPage() {
     return orders.filter((o) => o.order_status === "cancelled").length;
   }, [orders]);
 
-  const isFiltered = statusFilter !== "all" || salesAccountFilter !== "all" || datePreset !== "all" || Boolean(search.trim()) || Boolean(customStart) || Boolean(customEnd);
+  const isFiltered = statusFilter !== "all" || salesAccountFilter !== "all" || branchFilter !== "all" || datePreset !== "all" || Boolean(search.trim()) || Boolean(customStart) || Boolean(customEnd);
 
   const resetFilters = () => {
     setStatusFilter("all");
     setSalesAccountFilter("all");
+    setBranchFilter("all");
     setDatePreset("all");
     setCustomStart("");
     setCustomEnd("");
@@ -1181,6 +1200,35 @@ export default function OrdersPage() {
           </div>
         </div>
 
+        {/* Courier branch filter */}
+        {branchCounts.length > 0 && (
+          <div className="space-y-2">
+            <span className="block font-display text-xs font-extrabold uppercase tracking-wide text-ink-soft">
+              📍 Courier branch:
+            </span>
+            <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1" role="group" aria-label="Filter orders by courier branch">
+              <button
+                onClick={() => setBranchFilter("all")}
+                className={`min-h-11 shrink-0 rounded-xl border-2 px-3 py-2 font-display text-xs font-extrabold ${branchFilter === "all" ? "border-frog bg-pond text-frog-dark" : "border-cardline bg-surface text-ink-soft"}`}
+              >
+                All branches
+              </button>
+              {branchCounts.map(([name, count]) => (
+                <button
+                  key={name}
+                  onClick={() => setBranchFilter(branchFilter === name ? "all" : name)}
+                  aria-pressed={branchFilter === name}
+                  style={{ "--branch-hue": branchHue(name) } as CSSProperties}
+                  className={`branch-chip inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl border-2 px-3 py-2 font-display text-xs font-extrabold ${branchFilter === name ? "ring-2 ring-ink ring-offset-1" : "opacity-80 hover:opacity-100"}`}
+                >
+                  <span aria-hidden className="branch-chip-dot h-2 w-2 rounded-full" />
+                  {name} ({count})
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Orders Table or Empty State */}
         {orders.length === 0 ? (
           <div className="flex flex-col items-center gap-2 p-8 text-center">
@@ -1271,6 +1319,7 @@ export default function OrdersPage() {
                           <p className="truncate text-sm font-bold text-ink-soft">
                             {latestStyle ? `${latestStyle.emoji} ${latest?.checkpoint}` : "Booked with courier"}
                           </p>
+                          {manifest.courier_branch && <BranchChip branch={manifest.courier_branch} />}
                         </>
                       ) : (
                         <p className="text-sm font-bold text-ink-soft">Not booked yet</p>
@@ -1506,6 +1555,9 @@ export default function OrdersPage() {
                                 <div className="mt-0.5 font-display text-xs font-bold text-ink-soft">
                                   {latestStyle.emoji} {latest?.checkpoint}
                                 </div>
+                              )}
+                              {manifest.courier_branch && (
+                                <BranchChip branch={manifest.courier_branch} compact />
                               )}
                               {manifest.pdf_label_url && (
                                 <a

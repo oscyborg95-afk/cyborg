@@ -1133,6 +1133,19 @@ export async function updateManifestCheckpoint(id: string, checkpoint: string): 
   if (manifest) memManifests.set(id, { ...manifest, last_checkpoint: checkpoint });
 }
 
+export async function updateManifestBranch(id: string, branch: string): Promise<void> {
+  if (pool) {
+    await ensureTrackingOpsSchema(pool);
+    await pool.query(
+      "update shipping_manifests set courier_branch = $1 where id = $2 and courier_branch is distinct from $1",
+      [branch, id]
+    );
+    return;
+  }
+  const manifest = memManifests.get(id);
+  if (manifest) memManifests.set(id, { ...manifest, courier_branch: branch });
+}
+
 // --- Durable courier webhook inbox + notification outbox -------------------
 
 async function ensureTrackingOpsSchema(db: Queryable): Promise<void> {
@@ -1240,6 +1253,9 @@ async function ensureTrackingOpsSchema(db: Queryable): Promise<void> {
   await db.query(
     "create unique index if not exists uq_tracking_notification_dedupe on tracking_notification_jobs(dedupe_key) where dedupe_key is not null"
   );
+  // The courier branch currently holding the parcel, from the tracking API's
+  // order_details.branch_name; refreshed on every poll.
+  await db.query("alter table shipping_manifests add column if not exists courier_branch varchar");
   await markSchemaCurrent(db, "tracking-ops", ensureTrackingOpsSchema);
   ready.add(tenantId);
 }

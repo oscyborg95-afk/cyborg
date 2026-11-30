@@ -1,6 +1,7 @@
 import type { Order } from "./types";
 import { classifyCourierStatus } from "./courier-status";
 import {
+  extractPublicTrackingBranch,
   extractPublicTrackingHistory,
   type CourierHistoryRow,
 } from "./delivery-events";
@@ -266,7 +267,7 @@ export async function getTrackingStatus(
 
 export async function getCourierTrackingHistory(
   trackingId: string
-): Promise<CourierHistoryRow[]> {
+): Promise<{ history: CourierHistoryRow[]; branch: string | null }> {
   const url = new URL(PUBLIC_TRACKING_URL);
   url.searchParams.set("waybill_id", trackingId);
   const response = await fetch(url, {
@@ -284,7 +285,7 @@ export async function getCourierTrackingHistory(
   if (history.length === 0) {
     throw new Error(`Public tracking returned no history for ${trackingId}`);
   }
-  return history;
+  return { history, branch: extractPublicTrackingBranch(payload) };
 }
 
 // Mock tracking so the whole loop works before credentials arrive:

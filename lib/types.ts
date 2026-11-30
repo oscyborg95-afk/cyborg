@@ -72,6 +72,8 @@ export interface ShippingManifest {
   tracking_id: string;
   pdf_label_url: string | null;
   last_checkpoint: string | null;
+  /** Courier branch holding the parcel (Trans Express `branch_name`), once tracked. */
+  courier_branch?: string | null;
   created_at: string;
 }
 

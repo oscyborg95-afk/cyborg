@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import {
   getSettings,
   listInFlightTrackedOrders,
+  updateManifestBranch,
   withExclusiveTrackingSync,
 } from "@/lib/db";
 import { getCourierTrackingHistory } from "@/lib/couriers";
@@ -55,7 +56,13 @@ export async function runTrackingSync(budgetMs = SYNC_BUDGET_MS) {
       const { manifest } = tracked;
       checked++;
       try {
-        const history = await getCourierTrackingHistory(manifest.tracking_id);
+        const { history, branch } = await getCourierTrackingHistory(manifest.tracking_id);
+        if (branch && branch !== manifest.courier_branch) {
+          // Cosmetic: a failed write must not cost this parcel its status sync.
+          await updateManifestBranch(manifest.id, branch).catch((error) =>
+            console.error(`Branch update failed for ${manifest.tracking_id}`, error)
+          );
+        }
         const events = normalizeCourierHistory(manifest.tracking_id, history);
         let notificationIndex = -1;
         for (let index = events.length - 1; index >= 0; index--) {

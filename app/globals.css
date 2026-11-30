@@ -559,3 +559,21 @@ body {
   z-index: 60;
   pointer-events: none;
 }
+
+/* Courier branch chip: one hue per branch (set inline as --branch-hue). */
+.branch-chip {
+  background-color: hsl(var(--branch-hue) 85% 93%);
+  border-color: hsl(var(--branch-hue) 60% 72%);
+  color: hsl(var(--branch-hue) 70% 24%);
+}
+.branch-chip-dot {
+  background-color: hsl(var(--branch-hue) 70% 45%);
+}
+html[data-theme="dark"] .branch-chip {
+  background-color: hsl(var(--branch-hue) 35% 20%);
+  border-color: hsl(var(--branch-hue) 45% 38%);
+  color: hsl(var(--branch-hue) 80% 82%);
+}
+html[data-theme="dark"] .branch-chip-dot {
+  background-color: hsl(var(--branch-hue) 75% 62%);
+}
