@@ -19,6 +19,14 @@ const PRIMARY_TABS: readonly NavItem[] = [
 
 const TOOL_GROUPS: readonly { category: string; items: readonly NavItem[] }[] = [
   {
+    category: "Delivery & Money",
+    items: [
+      { href: "/delivery", label: "Delivery desk", emoji: "☎️", desc: "Rescue calls & tracking health" },
+      { href: "/payouts", label: "Courier payouts", emoji: "💰", desc: "Payment invoices & settlements" },
+      { href: "/invoices", label: "Invoices", emoji: "🖨️", desc: "Packing slips" },
+    ],
+  },
+  {
     category: "Growth & Automation",
     items: [
       { href: "/followups", label: "Auto Follow-ups", emoji: "🔔", desc: "Recover cold leads" },
@@ -30,7 +38,6 @@ const TOOL_GROUPS: readonly { category: string; items: readonly NavItem[] }[] = 
     category: "Finance & Insights",
     items: [
       { href: "/inventory", label: "Stock Planner", emoji: "🌱", desc: "Reorder before stockouts" },
-      { href: "/invoices", label: "Invoices", emoji: "🖨️", desc: "Packing slips" },
       { href: "/analytics", label: "Quest & Analytics", emoji: "🏆", desc: "Progress and stats" },
     ],
   },

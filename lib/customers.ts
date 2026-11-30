@@ -5,6 +5,7 @@ import {
   listManifests,
   listAllOrders,
   listTrackingEventsForOrders,
+  getChatStateByPhoneKey,
 } from "./db";
 import {
   ensureCustomerProfile,
@@ -17,7 +18,7 @@ import {
   orderIdentityKeys,
 } from "./customer-identity";
 import { orderRevenue } from "./payments";
-import { chatIdToPhone } from "./phone";
+import { chatIdToPhone, phoneToChatId } from "./phone";
 import { phoneKey } from "./risk";
 import { workerFetch } from "./wa";
 import type {
@@ -90,28 +91,41 @@ export async function listCustomerSummaries(): Promise<CustomerSummary[]> {
     for (const order of rows) for (const key of orderIdentityKeys(order)) aliases.set(key, canonical);
   }
   const canonical = (key: string) => aliases.get(key) ?? key;
-  const allKeys = new Set<string>();
-  profiles.forEach((profile) => allKeys.add(canonical(profile.phone_key)));
-  orderGroups.forEach((_rows, key) => allKeys.add(key));
-  states.forEach((state) => allKeys.add(canonical(phoneKey(state.phone_number))));
-  chats.forEach((chat) => allKeys.add(canonical(phoneKey(chatIdToPhone(chat.id)))));
+  // Index every source by canonical key once. The old per-customer .find()
+  // scans re-ran a regex over every profile, chat state and chat for each of
+  // ~5k customers, which made the directory and profile pages crawl.
+  const firstByKey = <T,>(rows: T[], keyOf: (row: T) => string) => {
+    const map = new Map<string, T>();
+    for (const row of rows) {
+      const key = canonical(keyOf(row));
+      if (!map.has(key)) map.set(key, row);
+    }
+    return map;
+  };
+  const profileByKey = firstByKey(profiles, (profile) => profile.phone_key);
+  const stateByKey = firstByKey(states, (state) => phoneKey(state.phone_number));
+  const chatByKey = firstByKey(chats, (chat) => phoneKey(chatIdToPhone(chat.id)));
+
+  const allKeys = new Set<string>([
+    ...profileByKey.keys(),
+    ...orderGroups.keys(),
+    ...stateByKey.keys(),
+    ...chatByKey.keys(),
+  ]);
 
   return [...allKeys]
     .filter((key) => key.length >= 9)
     .map((key) => {
       const customerOrders = orderGroups.get(key) ?? [];
+      const state = stateByKey.get(key);
       const profile =
-        profiles.find((entry) => canonical(entry.phone_key) === key) ??
+        profileByKey.get(key) ??
         blankProfile(
           key,
-          customerOrders[0]?.phone_number ||
-            states.find((entry) => canonical(phoneKey(entry.phone_number)) === key)?.phone_number ||
-            key,
+          customerOrders[0]?.phone_number || state?.phone_number || key,
           customerOrders[0]?.customer_name || ""
         );
-      const state = states.find((entry) => canonical(phoneKey(entry.phone_number)) === key);
-      const chat = chats.find((entry) => canonical(phoneKey(chatIdToPhone(entry.id))) === key);
-      return summarize({ ...profile, phone_key: key }, customerOrders, state, chat);
+      return summarize({ ...profile, phone_key: key }, customerOrders, state, chatByKey.get(key));
     })
     .sort((a, b) => {
       const aTime = a.latest_message_at ?? Date.parse(a.last_order_at ?? a.updated_at);
@@ -120,36 +134,52 @@ export async function listCustomerSummaries(): Promise<CustomerSummary[]> {
     });
 }
 
+/** Every order under this number, plus orders reached through a second number those orders carry. */
+export async function ordersForCustomer(key: string): Promise<Order[]> {
+  const byId = new Map<string, Order>();
+  const seen = new Set<string>();
+  let frontier = [key];
+  // Two hops is plenty: number A → order with A + B → orders under B.
+  for (let hop = 0; hop < 2 && frontier.length; hop++) {
+    const batches = await Promise.all(frontier.map((k) => listCustomerOrders(k)));
+    frontier.forEach((k) => seen.add(k));
+    const next = new Set<string>();
+    for (const order of batches.flat()) {
+      byId.set(order.id, order);
+      for (const k of orderIdentityKeys(order)) if (!seen.has(k)) next.add(k);
+    }
+    frontier = [...next].slice(0, 5);
+  }
+  return [...byId.values()].sort((a, b) => b.created_at.localeCompare(a.created_at));
+}
+
 export async function getCustomerDetail(phoneKeyValue: string) {
   const key = phoneKey(phoneKeyValue);
-  // This customer's orders come first so the courier timeline can be fetched
-  // for exactly those ids — reading the whole table returned only the 2000
-  // oldest events, so a recent customer's timeline came back empty.
-  const orders = await listCustomerOrders(key);
-  // Manifests and alerts are read for this customer's orders only — the
-  // unscoped reads returned every shop-wide row just to filter them here.
+  // Reads only this customer's rows. It used to build the whole customer
+  // directory (every order, profile, chat state and WhatsApp chat) to show one.
+  const orders = await ordersForCustomer(key);
   const ids = orders.map((order) => order.id);
-  const [summaries, manifests, trackingEvents, alerts, events] = await Promise.all([
-    listCustomerSummaries(),
+  const [profile, state, manifests, trackingEvents, alerts, events] = await Promise.all([
+    getCustomerProfile(key),
+    getChatStateByPhoneKey(key),
     listManifests(ids),
     listTrackingEventsForOrders(ids),
     listCustomerAlerts(ids),
     listCustomerEvents(key),
   ]);
-  let customer =
-    summaries.find(
-      (entry) =>
-        entry.phone_key === key ||
-        phoneKey(entry.primary_phone) === key ||
-        orders.some((order) => orderIdentityKeys(order).includes(entry.phone_key))
-    ) ?? null;
-  if (!customer) {
-    const profile =
-      (await getCustomerProfile(key)) ??
-      (await ensureCustomerProfile({ phone_key: key, primary_phone: phoneKeyValue }));
-    customer = summarize(profile, orders, undefined, undefined);
+  const base =
+    profile ??
+    (await ensureCustomerProfile({
+      phone_key: key,
+      primary_phone: orders[0]?.phone_number || phoneKeyValue,
+      display_name: orders[0]?.customer_name || "",
+    }));
+  const customer = summarize({ ...base, phone_key: key }, orders, state ?? undefined, undefined);
+  // No chat state yet: the customer's WhatsApp chat is still reachable by number.
+  if (!customer.chat_id && customer.primary_phone.replace(/\D/g, "").length >= 9) {
+    customer.chat_id = phoneToChatId(customer.primary_phone);
   }
-  const orderIds = new Set(orders.map((order) => order.id));
+  const orderIds = new Set(ids);
   const messages = customer.chat_id
     ? await workerFetch<WaMessage[]>(`/messages/${encodeURIComponent(customer.chat_id)}?peek=1`).catch(() => [])
     : [];

@@ -3,14 +3,16 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { CustomerLanguage, CustomerSummary, Order, WaMessage } from "@/lib/types";
+import type { CustomerLanguage, CustomerSummary, Order, ShippingManifest, WaMessage } from "@/lib/types";
 import { Froggy } from "../../components/froggy";
 import { Button, Card } from "../../components/ui";
 import { fieldClass, languageName, money, timeAgo } from "../../components/crm-ui";
+import { HistoryCard } from "../../components/customer-history";
 
 interface Detail {
   customer: CustomerSummary;
   orders: Order[];
+  manifests: ShippingManifest[];
   messages: WaMessage[];
 }
 
@@ -106,6 +108,12 @@ export default function CustomerDetailPage() {
   }
 
   const { customer, orders, messages } = detail;
+  const manifestByOrder = new Map((detail.manifests ?? []).map((manifest) => [manifest.order_id, manifest]));
+  const history = orders.map((order) => ({
+    ...order,
+    tracking_id: manifestByOrder.get(order.id)?.tracking_id ?? null,
+    courier_branch: manifestByOrder.get(order.id)?.courier_branch ?? null,
+  }));
 
   return (
     <main className="mx-auto max-w-6xl space-y-5 p-4 pb-28 sm:p-6 sm:pb-6">
@@ -170,6 +178,8 @@ export default function CustomerDetailPage() {
         </aside>
 
         <div className="space-y-5">
+          <HistoryCard orders={history} title="📦 Complete order history" />
+
           <Card className="overflow-hidden">
             <div className="flex items-center justify-between border-b-2 border-cardline p-4">
               <div>
@@ -192,49 +202,7 @@ export default function CustomerDetailPage() {
             </div>
           </Card>
 
-          <Card className="overflow-hidden">
-            <div className="border-b-2 border-cardline p-4">
-              <h2 className="font-display text-lg font-extrabold text-ink">📦 Complete order history</h2>
-              <p className="text-xs font-bold text-ink-soft">Includes archived orders and courier payout state.</p>
-            </div>
-            {orders.length === 0 ? (
-              <div className="p-10 text-center">
-                <h3 className="font-display text-lg font-extrabold text-ink">No purchases yet</h3>
-                <p className="mt-1 text-sm font-bold text-ink-soft">This customer profile has conversation history but no matching orders.</p>
-              </div>
-            ) : (
-              <div className="divide-y-2 divide-cardline">
-                {orders.map((order) => (
-                  <article key={order.id} className="grid gap-3 p-4 sm:grid-cols-[1fr_auto] sm:items-center">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="font-display text-sm font-extrabold text-ink">{order.order_no || "Order"} · {order.item_name}</h3>
-                        {order.archived_at && <span className="rounded-md bg-surface-soft px-2 py-1 text-[10px] font-extrabold uppercase text-ink-soft">Archived</span>}
-                      </div>
-                      <p className="mt-1 text-xs font-bold text-ink-soft">
-                        {timeAgo(order.created_at)} · {order.city || order.district || "Location not set"}
-                      </p>
-                      <p className="mt-2 text-xs font-bold text-ink-soft">
-                        Payout: <span className={order.remitted_at ? "text-frog-dark" : order.order_status === "delivered" ? "text-gold-dark" : "text-ink-soft"}>
-                          {order.remitted_at ? `Paid ${timeAgo(order.remitted_at)}` : order.order_status === "delivered" ? "Awaiting courier payout" : "Not due yet"}
-                        </span>
-                      </p>
-                    </div>
-                    <div className="flex items-center justify-between gap-3 sm:justify-end">
-                      <span className={`rounded-lg px-2 py-1 font-display text-[10px] font-extrabold uppercase ${
-                        order.order_status === "delivered"
-                          ? "bg-pond text-frog-dark"
-                          : order.order_status === "returned"
-                            ? "bg-flame-tint text-flame-dark"
-                            : "bg-sky-tint text-sky-dark"
-                      }`}>{order.order_status}</span>
-                      <strong className="font-display text-sm text-ink">{money(order.total_cod)}</strong>
-                    </div>
-                  </article>
-                ))}
-              </div>
-            )}
-          </Card>
+
         </div>
       </div>
     </main>

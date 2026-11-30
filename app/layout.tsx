@@ -12,6 +12,7 @@ import { LogoutButton } from "./logout-button";
 import { getTenantSession } from "@/lib/tenant-context";
 import { getSettings } from "@/lib/db";
 import { ServiceWorkerRegistration } from "./service-worker-registration";
+import { GlobalSearch } from "./components/global-search";
 
 const themeBootstrap = `(function(){try{var t=localStorage.getItem('daily-cart-theme');if(t!=='light'&&t!=='dark')t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.dataset.theme=t}catch(e){document.documentElement.dataset.theme='light'}})()`;
 
@@ -103,7 +104,8 @@ export default async function RootLayout({
           <NavTabs />
 
           {/* Right Utility Cluster */}
-          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+            <GlobalSearch />
             <div className="hidden md:block xl:hidden">
               <LevelBadge />
             </div>

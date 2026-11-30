@@ -652,6 +652,83 @@ export async function listCustomerOrders(phoneKeyValue: string): Promise<Order[]
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
 }
 
+export interface OrderSearchHit {
+  order: Order;
+  tracking_id: string | null;
+  courier_branch: string | null;
+}
+
+// Digits a phone-ish query should match on: "+94 77 123 4567", "0771234567"
+// and "771234567" all become "771234567". Short fragments ("4567") stay as-is.
+export function searchPhoneDigits(query: string): string {
+  let digits = query.replace(/\D/g, "");
+  if (digits.startsWith("94") && digits.length >= 11) digits = digits.slice(2);
+  if (digits.startsWith("0") && digits.length >= 10) digits = digits.slice(1);
+  return digits;
+}
+
+/**
+ * Find orders by waybill, order number, customer name or phone across the
+ * whole history (archived included), not just the page the Orders list has
+ * loaded. Exact waybill / order-number matches come first, then newest.
+ */
+export async function searchOrders(query: string, limit = 25): Promise<OrderSearchHit[]> {
+  const q = query.trim();
+  if (q.length < 2) return [];
+  const digits = searchPhoneDigits(q);
+  const phoneLike = digits.length >= 4 ? `%${digits}%` : null;
+  if (pool) {
+    await ensureOrderNoSchema(pool);
+    await ensureTrackingOpsSchema(pool);
+    const { rows } = await pool.query(
+      `select o.*, m.tracking_id as hit_tracking_id, m.courier_branch as hit_courier_branch
+         from orders o
+         left join shipping_manifests m on m.order_id = o.id
+        where m.tracking_id ilike $1
+           or o.order_no ilike $1
+           or o.customer_name ilike $1
+           or ($2::text is not null and (
+                regexp_replace(coalesce(o.phone_number, ''), '\\D', '', 'g') like $2
+             or regexp_replace(coalesce(o.phone_2, ''), '\\D', '', 'g') like $2))
+        order by (upper(m.tracking_id) = upper($3) or upper(o.order_no) = upper($3)) desc,
+                 o.created_at desc
+        limit $4`,
+      [`%${q}%`, phoneLike, q, limit]
+    );
+    return rows.map((row) => {
+      const { hit_tracking_id, hit_courier_branch, ...order } = row as Order & {
+        hit_tracking_id: string | null;
+        hit_courier_branch: string | null;
+      };
+      return { order: order as Order, tracking_id: hit_tracking_id, courier_branch: hit_courier_branch };
+    });
+  }
+  const needle = q.toLowerCase();
+  const manifestByOrder = new Map([...memManifests.values()].map((m) => [m.order_id, m]));
+  const exact = (o: Order) => {
+    const m = manifestByOrder.get(o.id);
+    return m?.tracking_id.toLowerCase() === needle || (o.order_no ?? "").toLowerCase() === needle;
+  };
+  return [...memOrders.values()]
+    .filter((o) => {
+      const m = manifestByOrder.get(o.id);
+      return (
+        (m?.tracking_id ?? "").toLowerCase().includes(needle) ||
+        (o.order_no ?? "").toLowerCase().includes(needle) ||
+        o.customer_name.toLowerCase().includes(needle) ||
+        (phoneLike !== null &&
+          (o.phone_number.replace(/\D/g, "").includes(digits) ||
+            (o.phone_2 ?? "").replace(/\D/g, "").includes(digits)))
+      );
+    })
+    .sort((a, b) => Number(exact(b)) - Number(exact(a)) || b.created_at.localeCompare(a.created_at))
+    .slice(0, limit)
+    .map((order) => {
+      const m = manifestByOrder.get(order.id);
+      return { order, tracking_id: m?.tracking_id ?? null, courier_branch: m?.courier_branch ?? null };
+    });
+}
+
 export async function listPendingOrders(): Promise<Order[]> {
   if (pool) {
     await ensureOrderNoSchema(pool);

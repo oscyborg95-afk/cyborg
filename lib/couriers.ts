@@ -265,9 +265,7 @@ export async function getTrackingStatus(
   return { outcome: classifyCourierStatus(status), checkpoint };
 }
 
-export async function getCourierTrackingHistory(
-  trackingId: string
-): Promise<{ history: CourierHistoryRow[]; branch: string | null }> {
+async function fetchPublicTracking(trackingId: string): Promise<unknown> {
   const url = new URL(PUBLIC_TRACKING_URL);
   url.searchParams.set("waybill_id", trackingId);
   const response = await fetch(url, {
@@ -280,12 +278,45 @@ export async function getCourierTrackingHistory(
       `Public tracking failed for ${trackingId} (${response.status}): ${(await response.text()).slice(0, 160)}`
     );
   }
-  const payload = await response.json() as unknown;
+  return response.json() as Promise<unknown>;
+}
+
+export async function getCourierTrackingHistory(
+  trackingId: string
+): Promise<{ history: CourierHistoryRow[]; branch: string | null }> {
+  const payload = await fetchPublicTracking(trackingId);
   const history = extractPublicTrackingHistory(payload);
   if (history.length === 0) {
     throw new Error(`Public tracking returned no history for ${trackingId}`);
   }
   return { history, branch: extractPublicTrackingBranch(payload) };
+}
+
+export interface CourierLiveTracking {
+  branch: string | null;
+  currentStatus: string | null;
+  /** Newest first. */
+  history: CourierHistoryRow[];
+}
+
+/**
+ * What the courier's own tracking page shows for one waybill, for the order
+ * view. Unlike the sync it tolerates an empty history (very old or cancelled
+ * waybills) and returns whatever the courier still has.
+ */
+export async function getCourierLiveTracking(trackingId: string): Promise<CourierLiveTracking> {
+  const payload = await fetchPublicTracking(trackingId);
+  const data = (payload as { data?: Array<{ key?: string; value?: unknown }> } | null)?.data;
+  const details = Array.isArray(data) ? data.find((section) => section?.key === "order_details")?.value : null;
+  const first = (Array.isArray(details) ? details[0] : details) as { current_status?: unknown } | null | undefined;
+  const history = extractPublicTrackingHistory(payload).sort((a, b) =>
+    b.status_created_at.localeCompare(a.status_created_at)
+  );
+  return {
+    branch: extractPublicTrackingBranch(payload),
+    currentStatus: typeof first?.current_status === "string" ? first.current_status : null,
+    history,
+  };
 }
 
 // Mock tracking so the whole loop works before credentials arrive:
