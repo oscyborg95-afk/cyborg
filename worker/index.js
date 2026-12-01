@@ -1178,10 +1178,16 @@ async function connectToWhatsApp() {
 
   // Recent history delivered right after pairing — seed the inbox with it.
   sock.ev.on("messaging-history.set", async ({ messages = [] }) => {
+    let saved = 0;
     for (const m of messages) {
       const msg = normalize(m);
-      if (msg) await saveMessage(msg).catch(() => {});
+      if (msg && (await saveMessage(msg).catch(() => false))) saved += 1;
     }
+    // Restored history isn't streamed as wa:message events (a relink can
+    // restore thousands), so tell open dashboards to reload the inbox once
+    // each chunk lands — otherwise chats from an outage stay hidden until a
+    // manual refresh.
+    if (saved > 0) io.emit("wa:history-synced", { saved });
   });
 
   // Delivery acks: pending → sent → delivered → read. Feeds the UI's ticks.

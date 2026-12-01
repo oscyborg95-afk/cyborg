@@ -506,6 +506,7 @@ export default function Workspace() {
     // The socket keeps the UI instant when the worker is publicly reachable.
     // Polling is the reliable fallback and also refreshes rotating QR codes.
     const statusPoll = window.setInterval(loadWaStatus, 5_000);
+    let historyReload: number | undefined;
     let disposed = false;
     let socket: Socket | null = null;
     getWorkerConnection().then(({ token, tenantId }) => {
@@ -524,6 +525,16 @@ export default function Workspace() {
       socket.on("disconnect", () => setWorkerOffline(true));
       socket.on("wa:status", ({ ready: r }: { ready: boolean }) => setWaReady(r));
       socket.on("wa:qr", ({ qr }: { qr: string }) => setQrImage(qr));
+      // After a relink the phone backfills history in several chunks. Reload
+      // the inbox (and the open thread) once they settle, so chats from the
+      // outage appear without a manual refresh.
+      socket.on("wa:history-synced", () => {
+        window.clearTimeout(historyReload);
+        historyReload = window.setTimeout(() => {
+          loadChats();
+          if (activeChatIdRef.current) loadMessages(activeChatIdRef.current);
+        }, 2_000);
+      });
       socket.on("wa:chat-deleted", ({ chatId }: { chatId: string }) => {
       setChats((prev) => prev.filter((chat) => chat.id !== chatId));
       if (chatId !== activeChatIdRef.current) return;
@@ -586,9 +597,10 @@ export default function Workspace() {
     return () => {
       disposed = true;
       window.clearInterval(statusPoll);
+      window.clearTimeout(historyReload);
       socket?.disconnect();
     };
-  }, [loadChats, loadStates, loadOrders, loadProducts, loadSalesAccounts, loadWaStatus, loadSettings, loadMetrics, showPane]);
+  }, [loadChats, loadMessages, loadStates, loadOrders, loadProducts, loadSalesAccounts, loadWaStatus, loadSettings, loadMetrics, showPane]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
