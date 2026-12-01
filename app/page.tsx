@@ -134,11 +134,34 @@ function Ticks({ status }: { status?: number }) {
 const avatarCache = new Map<string, string | null>(); // jid -> url (null = none)
 const avatarInFlight = new Map<string, Promise<string | null>>();
 
+// Each uncached avatar costs the worker a profilePictureUrl lookup against
+// WhatsApp, which rate-limits it. Run only a few at a time so opening the
+// inbox never fires hundreds at once (ban safety, and a calmer network tab).
+const AVATAR_CONCURRENCY = 4;
+let avatarActive = 0;
+const avatarQueue: Array<() => void> = [];
+
+function inAvatarSlot<T>(task: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const start = () => {
+      avatarActive++;
+      task()
+        .then(resolve, reject)
+        .finally(() => {
+          avatarActive--;
+          avatarQueue.shift()?.();
+        });
+    };
+    if (avatarActive < AVATAR_CONCURRENCY) start();
+    else avatarQueue.push(start);
+  });
+}
+
 function fetchAvatar(jid: string): Promise<string | null> {
   if (avatarCache.has(jid)) return Promise.resolve(avatarCache.get(jid)!);
   let p = avatarInFlight.get(jid);
   if (!p) {
-    p = workerClientFetch(`${WORKER_URL}/avatar/${encodeURIComponent(jid)}`)
+    p = inAvatarSlot(() => workerClientFetch(`${WORKER_URL}/avatar/${encodeURIComponent(jid)}`))
       .then((r) => (r.ok ? r.json() : { url: null }))
       .then((d: { url: string | null }) => {
         avatarCache.set(jid, d.url);
@@ -157,14 +180,34 @@ function fetchAvatar(jid: string): Promise<string | null> {
 const AVATAR_TONES = ["#7ac74f", "#5aa9e6", "#b088f9", "#f4a259", "#e5989b", "#48b8a0"];
 
 function Avatar({ jid, name, size = 44 }: { jid: string; name: string; size?: number }) {
-  const [url, setUrl] = useState<string | null>(() => avatarCache.get(jid) ?? null);
+  // Keyed by jid so the chat header's avatar never shows the previous chat's photo.
+  const [loaded, setLoaded] = useState<{ jid: string; url: string | null } | null>(null);
+  const url = loaded?.jid === jid ? loaded.url : (avatarCache.get(jid) ?? null);
+  // The initials circle doubles as the visibility probe: fetch only once it
+  // has sat on screen briefly, so scrolling past a row doesn't queue a lookup.
+  const [probe, setProbe] = useState<HTMLDivElement | null>(null);
   useEffect(() => {
+    if (!probe || avatarCache.has(jid)) return;
     let alive = true;
-    fetchAvatar(jid).then((u) => alive && setUrl(u));
+    let timer: number | undefined;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        window.clearTimeout(timer);
+        if (!entries.some((e) => e.isIntersecting)) return;
+        timer = window.setTimeout(() => {
+          observer.disconnect();
+          fetchAvatar(jid).then((u) => alive && setLoaded({ jid, url: u }));
+        }, 200);
+      },
+      { rootMargin: "200px" }
+    );
+    observer.observe(probe);
     return () => {
       alive = false;
+      window.clearTimeout(timer);
+      observer.disconnect();
     };
-  }, [jid]);
+  }, [jid, probe]);
   const initials = (name || "?")
     .split(/\s+/)
     .slice(0, 2)
@@ -181,12 +224,13 @@ function Avatar({ jid, name, size = 44 }: { jid: string; name: string; size?: nu
         height={size}
         className="shrink-0 rounded-full object-cover"
         style={{ width: size, height: size }}
-        onError={() => setUrl(null)}
+        onError={() => setLoaded({ jid, url: null })}
       />
     );
   }
   return (
     <div
+      ref={setProbe}
       className="flex shrink-0 items-center justify-center rounded-full font-display font-extrabold text-white"
       style={{ width: size, height: size, background: tone, fontSize: size * 0.38 }}
     >
@@ -494,11 +538,14 @@ export default function Workspace() {
 
   // Initial load + realtime socket.
   useEffect(() => {
-    loadChats();
-    loadStates();
-    loadOrders();
-    loadProducts();
-    loadSalesAccounts();
+    // A dropped connection rejects these fetches; the offline banner and the
+    // next poll/reload cover it, so don't surface them as uncaught errors.
+    const quiet = () => {};
+    loadChats().catch(quiet);
+    loadStates().catch(quiet);
+    loadOrders().catch(quiet);
+    loadProducts().catch(quiet);
+    loadSalesAccounts().catch(quiet);
     loadWaStatus();
     loadSettings();
     loadMetrics();
@@ -531,8 +578,8 @@ export default function Workspace() {
       socket.on("wa:history-synced", () => {
         window.clearTimeout(historyReload);
         historyReload = window.setTimeout(() => {
-          loadChats();
-          if (activeChatIdRef.current) loadMessages(activeChatIdRef.current);
+          loadChats().catch(quiet);
+          if (activeChatIdRef.current) loadMessages(activeChatIdRef.current).catch(quiet);
         }, 2_000);
       });
       socket.on("wa:chat-deleted", ({ chatId }: { chatId: string }) => {
@@ -617,8 +664,8 @@ export default function Workspace() {
       fetch("/api/track/sync", { method: "POST" })
         .then((res) => {
           if (res.ok) {
-            loadOrders();
-            loadStates();
+            loadOrders().catch(() => {});
+            loadStates().catch(() => {});
             loadMetrics();
           }
         })
@@ -655,7 +702,9 @@ export default function Workspace() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ chatId }),
     }).catch(() => {});
-    await loadMessages(chatId);
+    await loadMessages(chatId).catch(() =>
+      setError("Couldn't load this chat — check your connection and tap it again.")
+    );
   }
 
   async function deleteActiveChat() {
