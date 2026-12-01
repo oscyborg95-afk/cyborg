@@ -652,6 +652,7 @@ const {
   BufferJSON,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   Browsers,
   isJidGroup,
   isJidBroadcast,
@@ -1064,25 +1065,42 @@ let switchingAccount = false;
 let connectionGeneration = 0;
 let reconnectTimer = null;
 let waVersion = null;
+// Consecutive closes without reaching "open" or showing a QR. Drives the
+// reconnect backoff so a rejected login (e.g. the phone unlinked this device
+// and WhatsApp answers every attempt with 405) can't hammer WhatsApp's
+// servers every 2.5s — a bot-like pattern that risks the number.
+let failedAttempts = 0;
+
+function reconnectDelayMs() {
+  const base = Math.min(2500 * 2 ** Math.max(0, failedAttempts - 1), 5 * 60_000);
+  return Math.round(base * (0.8 + Math.random() * 0.4)); // ±20% jitter
+}
 
 async function getWhatsAppVersion() {
   if (waVersion) return waVersion;
-  try {
-    const latest = await fetchLatestBaileysVersion();
-    waVersion = latest.version;
-    console.log(
-      `[cyborg-wa-worker] using WhatsApp Web version ${waVersion.join(".")}` +
-        (latest.isLatest ? "" : " (fallback)")
-    );
-  } catch (err) {
-    // Keep the worker reachable if the version endpoint is temporarily down.
-    // A 405 clears this cache and retries the lookup on the next connection.
-    waVersion = [2, 3000, 1043857760];
-    console.warn(
-      `[cyborg-wa-worker] version lookup failed; using fallback ${waVersion.join(".")}:`,
-      err.message
-    );
+  // Ask web.whatsapp.com itself first. Baileys' repo version file can lag the
+  // live client by weeks, and WhatsApp answers an outdated version with 405
+  // (seen 2026-12-01: repo said 1043857760, live web was 1056633114).
+  const sources = [
+    ["web.whatsapp.com", () => fetchLatestWaWebVersion({})],
+    ["Baileys repo", () => fetchLatestBaileysVersion()],
+  ];
+  for (const [name, fetchVersion] of sources) {
+    try {
+      const latest = await fetchVersion();
+      if (latest?.isLatest && Array.isArray(latest.version)) {
+        waVersion = latest.version;
+        console.log(`[cyborg-wa-worker] using WhatsApp Web version ${waVersion.join(".")} (${name})`);
+        return waVersion;
+      }
+    } catch (err) {
+      console.warn(`[cyborg-wa-worker] version lookup via ${name} failed:`, err.message);
+    }
   }
+  // Keep the worker reachable if both lookups are down.
+  // A 405 clears this cache and retries the lookup on the next connection.
+  waVersion = [2, 3000, 1056633114];
+  console.warn(`[cyborg-wa-worker] version lookups failed; using fallback ${waVersion.join(".")}`);
   return waVersion;
 }
 
@@ -1118,11 +1136,13 @@ async function connectToWhatsApp() {
     // old socket so it cannot reconnect with credentials we just cleared.
     if (generation !== connectionGeneration) return;
     if (qr) {
+      failedAttempts = 0; // WhatsApp accepted us far enough to offer pairing
       latestQr = await QRCode.toDataURL(qr, { width: 600, margin: 1 });
       io.emit("wa:qr", { qr: latestQr });
       console.log(`[cyborg-wa-worker] QR ready — scan at http://localhost:${PORT}/qr`);
     }
     if (connection === "open") {
+      failedAttempts = 0;
       latestQr = null;
       setReady(true);
       console.log("[cyborg-wa-worker] WhatsApp session ready");
@@ -1134,18 +1154,25 @@ async function connectToWhatsApp() {
       // longer accepted. Refresh it before reconnecting so QR generation can
       // recover without another deployment.
       if (statusCode === 405) waVersion = null;
+      let delay = 2500;
       if (statusCode === DisconnectReason.loggedOut) {
+        failedAttempts = 0;
         console.log("[cyborg-wa-worker] Logged out from the phone — clearing session, new QR incoming");
         await auth.clear();
       } else {
-        console.log(`[cyborg-wa-worker] Connection closed (${statusCode ?? "unknown"}) — reconnecting`);
+        failedAttempts += 1;
+        delay = reconnectDelayMs();
+        console.log(
+          `[cyborg-wa-worker] Connection closed (${statusCode ?? "unknown"}) — ` +
+            `reconnecting in ${Math.round(delay / 1000)}s (attempt ${failedAttempts})`
+        );
       }
       clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(() => {
         connectToWhatsApp().catch((err) =>
           console.error("[cyborg-wa-worker] reconnect failed:", err)
         );
-      }, 2500);
+      }, delay);
     }
   });
 
@@ -1205,6 +1232,7 @@ app.post("/logout", async (_req, res) => {
   // leave the worker forever at { ready: false, qr: null }.
   connectionGeneration += 1;
   clearTimeout(reconnectTimer);
+  failedAttempts = 0;
   latestQr = null;
   setReady(false);
 
