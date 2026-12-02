@@ -126,7 +126,20 @@ export default function CustomerDetailPage() {
           <h1 className="truncate font-display text-2xl font-extrabold text-ink sm:text-3xl">{customer.display_name}</h1>
           <p className="text-sm font-bold text-ink-soft">{customer.primary_phone} · {languageName[customer.preferred_language]}</p>
         </div>
-        {customer.chat_id && <Link href={`/?chat=${encodeURIComponent(customer.chat_id)}`} className="btn3d col-span-3 flex min-h-11 items-center justify-center border-grape-dark bg-grape text-white sm:col-span-1">💬 Open chat</Link>}
+        {customer.chat_id && (
+          <div className="col-span-3 grid grid-cols-2 gap-2 sm:col-span-1 sm:flex">
+            {orders.length > 0 && (
+              <Link
+                href={`/?chat=${encodeURIComponent(customer.chat_id)}&reorder=${encodeURIComponent(customer.phone_key)}`}
+                className="btn3d flex min-h-11 items-center justify-center border-sky-dark bg-sky text-white"
+                title="Open the chat with their last order's name, phone and address filled in"
+              >
+                ↺ Reorder
+              </Link>
+            )}
+            <Link href={`/?chat=${encodeURIComponent(customer.chat_id)}`} className={`btn3d flex min-h-11 items-center justify-center border-grape-dark bg-grape text-white ${orders.length > 0 ? "" : "col-span-2"}`}>💬 Open chat</Link>
+          </div>
+        )}
       </header>
 
       {error && <Card className="!border-danger-line bg-danger-bg p-4 font-display text-sm font-bold text-danger-ink">⚠️ {error}</Card>}

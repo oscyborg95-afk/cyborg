@@ -6,6 +6,7 @@ import { DISTRICTS, shippingFeeFor } from "@/lib/districts";
 import { chatIdToPhone } from "@/lib/phone";
 import { makeTemplates } from "@/lib/templates";
 import { itemsSubtotal } from "@/lib/items";
+import { repriceItems, type ReorderDetails } from "@/lib/reorder";
 import {
   PAYMENT_METHODS,
   PAYMENT_METHOD_META,
@@ -327,6 +328,9 @@ export default function Workspace() {
   const [workerOffline, setWorkerOffline] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [parsing, setParsing] = useState(false);
+  const [fillingLast, setFillingLast] = useState(false);
+  // Which past order the draft was copied from — a reminder to double-check.
+  const [filledFrom, setFilledFrom] = useState<string | null>(null);
   const [dispatching, setDispatching] = useState(false);
   // Confirmation message drafted after a successful dispatch — sent manually.
   const [confirmText, setConfirmText] = useState<string | null>(null);
@@ -401,6 +405,11 @@ export default function Workspace() {
   const searchRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const deepLinkHandledRef = useRef(false);
+  // "Reorder" from a customer profile: open this chat with the last order's
+  // details filled in. The profile passes the phone key because the chat may
+  // be a privacy ID (@lid) that carries no number.
+  const pendingReorderRef = useRef<{ chatId: string; key: string } | null>(null);
+  const [reorderKeys, setReorderKeys] = useState<Record<string, string>>({});
   // Typing-presence throttle: at most one "composing" ping per 4s, "paused" after 3s idle.
   const typingRef = useRef<{ last: number; timer: ReturnType<typeof setTimeout> | null }>({
     last: 0,
@@ -417,6 +426,14 @@ export default function Workspace() {
         (order.phone_2 && phoneKey(order.phone_2) === phoneKey(activePhone)))
   );
   const activeRisk = activePhone ? customerRisk(orders, activePhone) : null;
+  // Phone key for "Same details as last order". A privacy-ID chat has no
+  // number to look up unless the customer profile handed one over.
+  const activeReorderKey = activeChatId
+    ? reorderKeys[activeChatId] ??
+      (activeChatId.endsWith("@lid") || !activePhone || phoneKey(activePhone).length < 9
+        ? null
+        : phoneKey(activePhone))
+    : null;
   const latestManifest = manifests
     .filter((m) => activeOrders.some((o) => o.id === m.order_id))
     .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
@@ -439,6 +456,11 @@ export default function Workspace() {
       );
       if (hasRequested && requested) {
         deepLinkHandledRef.current = true;
+        const reorder = phoneKey(new URLSearchParams(window.location.search).get("reorder") ?? "");
+        if (reorder.length >= 9) {
+          pendingReorderRef.current = { chatId: requested, key: reorder };
+          setReorderKeys((prev) => ({ ...prev, [requested]: reorder }));
+        }
         setActiveChatId(requested);
         showPane("chat");
         workerClientFetch(`${WORKER_URL}/read`, {
@@ -691,6 +713,7 @@ export default function Workspace() {
     setActiveChatId(chatId);
     showPane("chat");
     setDraft(null);
+    setFilledFrom(null);
     setConfirmText(null);
     setNotice(null);
     setError(null);
@@ -930,6 +953,7 @@ export default function Workspace() {
     if (!activeChatId) return;
     setParsing(true);
     setError(null);
+    setFilledFrom(null);
     try {
       const customerMsgs = messages.filter((m) => !m.fromMe).slice(-12);
       const customerLines = customerMsgs.map((m) => m.body).join("\n");
@@ -968,6 +992,75 @@ export default function Workspace() {
       setParsing(false);
     }
   }
+
+  // Repeat customer: copy name, phones and address from their latest order
+  // instead of re-parsing the chat. Only fills the form — nothing is sent.
+  async function fillFromLastOrder(key: string) {
+    if (!activeChatId) return;
+    setFillingLast(true);
+    setError(null);
+    setNotice(null);
+    setFilledFrom(null);
+    try {
+      const res = await fetch(`/api/customers/${encodeURIComponent(key)}/last-order`, { cache: "no-store" });
+      const data = (await res.json()) as { details?: ReorderDetails | null; error?: string };
+      if (!res.ok) throw new Error(data.error || "Could not load the last order");
+      const last = data.details;
+      if (!last) {
+        setError("No earlier order for this customer — parse the address from the chat instead.");
+        return;
+      }
+      let catalog = products;
+      if (catalog.length === 0) {
+        const productRes = await fetch("/api/products");
+        if (productRes.ok) catalog = ((await productRes.json()) as { products: Product[] }).products;
+      }
+      const accountKnown = salesAccounts.some((account) => account.id === last.sales_account_id);
+      setDraft((current) => ({
+        sales_account_id: accountKnown
+          ? last.sales_account_id
+          : current?.sales_account_id ??
+            salesAccounts.find((account) => account.is_default)?.id ??
+            "00000000-0000-4000-8000-000000000001",
+        customer_name: last.customer_name,
+        phone_number: last.phone_number,
+        phone_2: last.phone_2,
+        parsed_address: last.parsed_address,
+        city: last.city,
+        city_id: last.city_id == null ? "" : String(last.city_id),
+        district: last.district,
+        // Keep a cart the operator already started; otherwise offer the same
+        // products again at today's prices.
+        items: current?.items.length ? current.items : repriceItems(last.items, catalog),
+        shipping_fee: String(shippingFeeFor(last.district)),
+        discount: "",
+        payment_method: "cod",
+        replaces_order_id: "",
+      }));
+      const when = new Date(last.source_created_at).toLocaleDateString("en-GB", {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      });
+      setFilledFrom(
+        `Filled from ${last.source_order_no ?? "their last order"} (${when}). Check the address and items are still right before you send anything.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load the last order");
+    } finally {
+      setFillingLast(false);
+    }
+  }
+
+  // Customer profile → "Reorder": fill the form once the deep-linked chat is
+  // open and the sales accounts are known.
+  useEffect(() => {
+    const pending = pendingReorderRef.current;
+    if (!pending || pending.chatId !== activeChatId || salesAccounts.length === 0) return;
+    pendingReorderRef.current = null;
+    void fillFromLastOrder(pending.key);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeChatId, salesAccounts]);
 
   async function dispatch() {
     if (!draft || !activeChatId) return;
@@ -1011,6 +1104,7 @@ export default function Workspace() {
       playChime("win"); // user just clicked DISPATCH — gesture-safe
       setTimeout(() => setCelebrate(false), 3600);
       setDraft(null);
+      setFilledFrom(null);
       dispatchKeyRef.current = null;
       await Promise.all([loadOrders(), loadStates(), loadMessages(activeChatId), loadProducts()]);
       // Update the nav chips + tell the operator where today's quest stands.
@@ -1546,6 +1640,11 @@ export default function Workspace() {
             {error}
           </p>
         )}
+        {filledFrom && draft && (
+          <p className="mb-3 animate-pop rounded-xl border-2 border-sky bg-sky-tint p-2.5 font-display text-xs font-bold text-sky-dark">
+            ↺ {filledFrom}
+          </p>
+        )}
         {notice && (
           <p className="mb-3 animate-pop rounded-xl border-2 border-frog bg-pond p-2.5 font-display text-xs font-bold text-frog-dark">
             🎉 {notice}{" "}
@@ -1604,10 +1703,20 @@ export default function Workspace() {
                 </p>
               </div>
             )}
+            {activeReorderKey && (
+              <Button
+                tone="sky"
+                onClick={() => void fillFromLastOrder(activeReorderKey)}
+                disabled={fillingLast || parsing}
+                className="mb-2 w-full"
+              >
+                {fillingLast ? "📦 Finding their last order…" : "↺ Same details as last order"}
+              </Button>
+            )}
             <Button
               tone="grape"
               onClick={parseFromChat}
-              disabled={parsing || messages.length === 0}
+              disabled={parsing || fillingLast || messages.length === 0}
               className="mb-4 w-full"
             >
               {parsing ? "🤔 Reading the chat…" : "🪄 Parse address from chat"}
