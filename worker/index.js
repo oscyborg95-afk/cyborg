@@ -270,17 +270,20 @@ function emitMessage(msg) {
 
 // What "read", "typing" and "send" mean differs between live WhatsApp and the
 // mock; each mode fills these in. The welcome runner only uses these.
-const waOps = { read: null, typing: null, send: null };
+const waOps = { read: null, typing: null, send: null, album: null };
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // Mirrors typingPauseMs in lib/welcome-policy.ts: longer text, longer typing.
 const typingPause = (text) => 1_500 + Math.min(String(text || "").length, 300) * 12 + Math.random() * 1_500;
 
 // Sends a welcome the app planned (see lib/welcome.ts), paced like a person:
-// read first, a moment's pause, "typing…" before each message, and an album's
-// photos one after another so WhatsApp groups them into a single grid. Runs
-// here rather than in the app because a long welcome outlasts a Vercel
-// function. A photo that fails is skipped; its caption moves to the next.
+// read first, a moment's pause, "typing…" before each message. A box with two
+// or more photos goes out the way the phone app sends an album: an album
+// message saying how many photos follow, then each photo linked to it, so the
+// customer always sees one swipeable album. Photos are downloaded before the
+// album starts so its count is right; one that fails to download is left out
+// and its caption moves to the next. Runs here rather than in the app because
+// a long welcome outlasts a Vercel function.
 async function runWelcome(chatId, steps) {
   if (!Array.isArray(steps) || steps.length === 0 || !waOps.send) return 0;
   let sent = 0;
@@ -290,19 +293,35 @@ async function runWelcome(chatId, steps) {
     for (const step of steps.slice(0, 4)) {
       const text = typeof step?.text === "string" ? step.text : "";
       const media = Array.isArray(step?.media) ? step.media.slice(0, 10) : [];
-      await waOps.typing(chatId, "composing").catch(() => {});
-      await pause(typingPause(text) + (media.length ? 1_500 : 0));
-      let caption = text;
-      for (const [i, ref] of media.entries()) {
+      const photos = [];
+      for (const ref of media) {
         try {
-          const photo = await loadMediaRef(ref);
-          await waOps.send(chatId, { text: caption, image: photo.buffer, mime: photo.mime });
-          caption = "";
-          sent++;
+          photos.push(await loadMediaRef(ref));
         } catch (err) {
           console.error("[cyborg-wa-worker] welcome photo skipped:", err.message);
         }
-        if (i < media.length - 1) await pause(700 + Math.random() * 900);
+      }
+      await waOps.typing(chatId, "composing").catch(() => {});
+      await pause(typingPause(text) + (photos.length ? 1_500 : 0));
+      let albumKey = null;
+      if (photos.length >= 2 && waOps.album) {
+        try {
+          albumKey = await waOps.album(chatId, photos.length);
+        } catch (err) {
+          // Still send the photos, just without the album link.
+          console.error("[cyborg-wa-worker] welcome album header failed:", err.message);
+        }
+      }
+      let caption = text;
+      for (const [i, photo] of photos.entries()) {
+        try {
+          await waOps.send(chatId, { text: caption, image: photo.buffer, mime: photo.mime, albumKey });
+          caption = "";
+          sent++;
+        } catch (err) {
+          console.error("[cyborg-wa-worker] welcome photo failed:", err.message);
+        }
+        if (i < photos.length - 1) await pause(700 + Math.random() * 900);
       }
       if (caption) {
         await waOps.send(chatId, { text: caption });
@@ -445,6 +464,8 @@ if (MOCK) {
     for (const m of chats.get(chatId)?.messages ?? []) if (!m.fromMe) m.status = 4;
   };
   waOps.typing = async () => {};
+  // The mock has no album bubble; its photos simply land one after another.
+  waOps.album = async (chatId) => ({ remoteJid: chatId, fromMe: true, id: `album-${Date.now()}` });
   waOps.send = async (chatId, { text, image, mime }) => {
     const chat = chats.get(chatId);
     if (!chat) throw new Error("unknown chat");
@@ -1442,11 +1463,26 @@ waOps.typing = async (chatId, state) => {
   if (!ready || !sock) return;
   await sock.sendPresenceUpdate(state, chatId);
 };
-waOps.send = async (chatId, { text, image, mime }) => {
+// The album message itself shows nothing in the inbox (normalize skips it);
+// its key is what links each following photo into the album.
+waOps.album = async (chatId, imageCount) => {
+  if (!ready || !sock) throw new Error("WhatsApp not linked");
+  const sent = await sock.sendMessage(chatId, { album: { expectedImageCount: imageCount } });
+  if (!sent?.key) throw new Error("album message has no key");
+  return sent.key;
+};
+waOps.send = async (chatId, { text, image, mime, albumKey }) => {
   if (!ready || !sock) throw new Error("WhatsApp not linked");
   const sent = await sock.sendMessage(
     chatId,
-    image ? { image, mimetype: mime || "image/jpeg", caption: text || undefined } : { text }
+    image
+      ? {
+          image,
+          mimetype: mime || "image/jpeg",
+          caption: text || undefined,
+          ...(albumKey ? { albumParentKey: albumKey } : {}),
+        }
+      : { text }
   );
   const msg = normalize(sent);
   if (msg) {
