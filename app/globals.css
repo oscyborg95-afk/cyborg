@@ -403,15 +403,31 @@ body {
     outline-offset: -1mm;
     background: #fff4f1;
   }
+  /* More than one unit on this invoice — same on-screen-only treatment. */
+  .invoice-cell-multi {
+    outline: 1mm solid #1cb0f6;
+    outline-offset: -1mm;
+    background: #eef8ff;
+  }
 }
-.inv-dup-badge {
+.inv-flags {
   position: absolute;
   top: 1.5mm;
   left: 50%;
   transform: translateX(-50%);
+  display: flex;
+  gap: 1mm;
+  z-index: 1;
+}
+.inv-flag-dup {
+  background: #e0533d;
+}
+.inv-flag-multi {
+  background: #1490cf;
+}
+.inv-flag {
   padding: 0.6mm 2.5mm;
   border-radius: 999px;
-  background: #e0533d;
   color: #fff;
   font-family: var(--font-display);
   font-size: 7pt;

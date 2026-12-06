@@ -80,6 +80,13 @@ type DateFilterMode = "unprinted" | "single" | "range" | "all" | "history";
 const printedLabel = (iso: string) =>
   new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
+// Units on one invoice: every line's qty added up; a legacy single-item order
+// (no line items) is one unit. More than one means more to pick and pack.
+function unitCount(o: Order): number {
+  if (!o.items || o.items.length === 0) return 1;
+  return o.items.reduce((sum, item) => sum + (Number(item.qty) || 0), 0);
+}
+
 function chunk<T>(arr: T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
@@ -92,7 +99,8 @@ export default function InvoicesPage() {
   const [manifests, setManifests] = useState<ShippingManifest[]>([]);
   const [related, setRelated] = useState<RelatedOrder[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [onlyDuplicates, setOnlyDuplicates] = useState(false);
+  // Narrow the include/exclude list to one kind of flagged invoice.
+  const [listOnly, setListOnly] = useState<"duplicates" | "multi" | null>(null);
   const [cancelTarget, setCancelTarget] = useState<Order | null>(null);
   // After the print dialog closes: which orders just went to the printer,
   // waiting for the operator to confirm they actually came out.
@@ -258,7 +266,25 @@ export default function InvoicesPage() {
     [eligible, duplicates, eligibleIds]
   );
 
-  const listed = onlyDuplicates ? eligible.filter((o) => duplicates.has(o.id)) : eligible;
+  // Invoices carrying more than one unit (2× of one item, or several items),
+  // flagged so the packer knows before the batch is printed.
+  const multiUnit = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const o of eligible) {
+      const units = unitCount(o);
+      if (units > 1) map.set(o.id, units);
+    }
+    return map;
+  }, [eligible]);
+  const multiSelected = eligible.filter((o) => multiUnit.has(o.id) && !excluded.has(o.id)).length;
+  const multiUnitTotal = [...multiUnit.values()].reduce((a, b) => a + b, 0);
+
+  const listed =
+    listOnly === "duplicates"
+      ? eligible.filter((o) => duplicates.has(o.id))
+      : listOnly === "multi"
+        ? eligible.filter((o) => multiUnit.has(o.id))
+        : eligible;
   // Print history groups by print run: one confirmation stamps the whole batch
   // with the same instant, so equal stamps = one stack of paper.
   const listGroups = useMemo(() => {
@@ -622,14 +648,40 @@ export default function InvoicesPage() {
               cancel the extra one, or just leave it out of this batch.
             </p>
             <div className="mt-3 flex flex-wrap gap-2">
-              <Button tone={onlyDuplicates ? "flame" : "ghost"} onClick={() => setOnlyDuplicates((v) => !v)} className="!px-3 !py-2 !text-sm">
-                {onlyDuplicates ? "Show all shipments" : "🔍 Show only duplicates"}
+              <Button
+                tone={listOnly === "duplicates" ? "flame" : "ghost"}
+                onClick={() => setListOnly((v) => (v === "duplicates" ? null : "duplicates"))}
+                className="!px-3 !py-2 !text-sm"
+              >
+                {listOnly === "duplicates" ? "Show all shipments" : "🔍 Show only duplicates"}
               </Button>
               {laterDuplicates.length > 0 && (
                 <Button tone="ghost" onClick={excludeLaterDuplicates} className="!px-3 !py-2 !text-sm">
                   Leave out {laterDuplicates.length} repeat{laterDuplicates.length === 1 ? "" : "s"} (keep the first)
                 </Button>
               )}
+            </div>
+          </Card>
+        )}
+
+        {multiUnit.size > 0 && (
+          <Card className="!border-sky bg-sky-tint p-4">
+            <p className="font-display text-base font-extrabold text-sky-dark">
+              📦 {multiUnit.size} invoice{multiUnit.size === 1 ? "" : "s"} with more than 1 quantity
+            </p>
+            <p className="mt-1 text-sm font-semibold text-ink">
+              {multiUnitTotal} units across them
+              {multiSelected !== multiUnit.size && ` · ${multiSelected} of ${multiUnit.size} selected to print`}
+              . Highlighted in blue below and in the preview — pack these with care.
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button
+                tone={listOnly === "multi" ? "sky" : "ghost"}
+                onClick={() => setListOnly((v) => (v === "multi" ? null : "multi"))}
+                className="!px-3 !py-2 !text-sm"
+              >
+                {listOnly === "multi" ? "Show all shipments" : "🔍 Show only these"}
+              </Button>
             </div>
           </Card>
         )}
@@ -667,13 +719,16 @@ export default function InvoicesPage() {
               {group.orders.map((o) => {
                 const dups = duplicates.get(o.id);
                 const manifest = manifestByOrder.get(o.id);
+                const units = multiUnit.get(o.id);
                 return (
                   <div
                     key={o.id}
                     className={`flex min-h-14 items-start gap-3 rounded-xl border-2 px-3 py-2 font-display text-sm font-bold text-ink transition ${
                       dups
                         ? "border-flame bg-flame-tint/60"
-                        : "border-transparent bg-cream/50 hover:border-frog/40 hover:bg-pond/50"
+                        : units
+                          ? "border-sky bg-sky-tint"
+                          : "border-transparent bg-cream/50 hover:border-frog/40 hover:bg-pond/50"
                     }`}
                   >
                     <input
@@ -687,7 +742,17 @@ export default function InvoicesPage() {
                       <span className="block text-base text-ink">
                         {o.customer_name}
                         {o.order_no && <span className="ml-1 font-mono text-xs text-ink-soft">{o.order_no}</span>}
+                        {units && (
+                          <span className="ml-2 inline-block rounded-full bg-sky px-2 py-0.5 align-middle font-display text-xs font-extrabold text-white">
+                            📦 {units} units
+                          </span>
+                        )}
                       </span>
+                      {units && o.items && (
+                        <span className="block break-words text-xs font-extrabold text-sky-dark">
+                          {o.items.map((item) => `${item.qty}× ${item.name}`).join(" · ")}
+                        </span>
+                      )}
                       <span className="block break-words text-sm text-ink-soft">
                         {o.district} · {rs(o.total_cod)} · {manifest?.tracking_id}
                       </span>
@@ -784,6 +849,7 @@ export default function InvoicesPage() {
                   manifest={manifestByOrder.get(order.id)!}
                   settings={settings}
                   duplicate={duplicates.has(order.id)}
+                  units={multiUnit.get(order.id)}
                 />
               ))}
               {/* pad the last sheet so the grid keeps its shape */}
@@ -843,12 +909,14 @@ function InvoiceCell({
   manifest,
   settings,
   duplicate = false,
+  units,
 }: {
   layoutKey: LayoutKey;
   order: Order;
   manifest: ShippingManifest;
   settings: BusinessSettings;
   duplicate?: boolean;
+  units?: number; // set when the invoice carries more than one unit
 }) {
   const phones = [settings.business_phone_1, settings.business_phone_2]
     .filter(Boolean)
@@ -876,9 +944,17 @@ function InvoiceCell({
     return () => ro.disconnect();
   }, [layoutKey, order, manifest, settings]);
   return (
-    <div ref={cellRef} className={`invoice-cell${duplicate ? " invoice-cell-dup" : ""}`}>
-      {/* On-screen only: the printed label must never carry the warning. */}
-      {duplicate && <div className="inv-dup-badge print-hide">⚠️ Possible duplicate</div>}
+    <div
+      ref={cellRef}
+      className={`invoice-cell${duplicate ? " invoice-cell-dup" : units ? " invoice-cell-multi" : ""}`}
+    >
+      {/* On-screen only: the printed label must never carry these flags. */}
+      {(duplicate || units) && (
+        <div className="inv-flags print-hide">
+          {duplicate && <span className="inv-flag inv-flag-dup">⚠️ Possible duplicate</span>}
+          {units && <span className="inv-flag inv-flag-multi">📦 {units} units</span>}
+        </div>
+      )}
       {/* Sender */}
       <div className="inv-head">
         <div>
