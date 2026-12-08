@@ -289,10 +289,24 @@ const typingPause = (text) => 1_500 + Math.min(String(text || "").length, 300) *
 // album starts so its count is right; one that fails to download is left out
 // and its caption moves to the next. Runs here rather than in the app because
 // a long welcome outlasts a Vercel function.
+// If anyone on our side starts replying by hand while it is going out, the
+// rest is dropped before the next message: the customer is talking to a
+// person now, and photos landing between their hand replies look broken.
+// An album that has started always finishes.
 // Resolves to the ids of the messages that went out.
-async function runWelcome(chatId, steps) {
+async function runWelcome(chatId, steps, chatIds = [chatId]) {
   const ids = [];
   if (!Array.isArray(steps) || steps.length === 0 || !waOps.send) return ids;
+  const handReplied = async () => {
+    if (!waOps.history) return false;
+    try {
+      const history = [];
+      for (const id of chatIds) history.push(...((await waOps.history(id)) ?? []));
+      return ownerWroteBesides(history, ids);
+    } catch {
+      return false; // cannot tell: carry on as before
+    }
+  };
   try {
     await waOps.read(chatId).catch(() => {});
     await pause(1_000 + Math.random() * 2_000);
@@ -309,6 +323,10 @@ async function runWelcome(chatId, steps) {
       }
       await waOps.typing(chatId, "composing").catch(() => {});
       await pause(typingPause(text) + (photos.length ? 1_500 : 0));
+      if (await handReplied()) {
+        console.log(`[cyborg-wa-worker] welcome stopped after ${ids.length} messages (owner_replied)`);
+        break;
+      }
       let albumKey = null;
       if (photos.length >= 2 && waOps.album) {
         try {
@@ -504,7 +522,7 @@ function notifyInbound(msg) {
         console.error(`[cyborg-wa-worker] inbound hook failed (${res.status}): ${JSON.stringify(data).slice(0, 180)}`);
       } else if (data?.welcome?.send) {
         try {
-          const ids = await runWelcome(msg.chatId, data.welcome.send);
+          const ids = await runWelcome(msg.chatId, data.welcome.send, chatIds);
           console.log(`[cyborg-wa-worker] welcome sent to new customer (${ids.length} messages)`);
           rememberAutomated(chatIds, ids);
           const nudge = readNudge(data.welcome.nudge);
