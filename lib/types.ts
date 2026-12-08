@@ -351,7 +351,8 @@ export type TemplateKey =
   | "welcome1"
   | "welcome2"
   | "welcome3"
-  | "welcomeNudge";
+  | "welcomeNudge"
+  | "welcomeAskAddress";
 
 export type MessageTemplates = Partial<Record<TemplateKey, string>>;
 

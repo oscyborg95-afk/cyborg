@@ -18,7 +18,7 @@ export const TEMPLATE_META: Record<
 > = {
   askAddress: {
     label: "📍 Ask for address",
-    hint: "Sent when you tap “Ask for address” in the chat action bar — and automatically when a brand-new customer answers the welcome with a clear “yes”.",
+    hint: "Sent when you tap “Ask for address” in the chat action bar. Also sent automatically after a new customer's “yes”, unless you write a separate message for that in the welcome section.",
     placeholders: [],
   },
   codConfirm: {
@@ -101,6 +101,11 @@ export const TEMPLATE_META: Record<
     hint: "Sent once, 1–2 minutes after the welcome, only if the customer hasn't replied and you haven't replied by hand. Never repeated.",
     placeholders: ["{{business}}"],
   },
+  welcomeAskAddress: {
+    label: "📍 When they say yes",
+    hint: "Sent automatically when a new customer's first reply is a clear “yes” (ow, ok, mata ekak ewanna, ඔව්…), e.g. asking for their name, address and phone. Leave blank to send your “Ask for address” message instead.",
+    placeholders: ["{{business}}"],
+  },
 };
 
 // The automatic welcome a brand-new customer gets, in send order. These ship
@@ -109,6 +114,8 @@ export const TEMPLATE_META: Record<
 export const WELCOME_KEYS = ["welcomeGreeting", "welcome1", "welcome2", "welcome3"] as const satisfies readonly TemplateKey[];
 // The one-time nudge after the welcome. Also blank (off) until the owner writes it.
 export const WELCOME_NUDGE_KEY = "welcomeNudge" as const satisfies TemplateKey;
+// The reply to a new customer's "yes". Blank falls back to askAddress.
+export const WELCOME_ASK_ADDRESS_KEY = "welcomeAskAddress" as const satisfies TemplateKey;
 
 export const DEFAULT_TEMPLATES: Record<TemplateKey, string> = {
   askAddress: `ස්තූතියි! 🙏 Order එක process කරන්න මේ විස්තර එවන්න:\n\n1. නම\n2. Address එක (district එකත් එක්ක)\n3. Phone number`,
@@ -156,6 +163,7 @@ export const DEFAULT_TEMPLATES: Record<TemplateKey, string> = {
   welcome2: "",
   welcome3: "",
   welcomeNudge: "",
+  welcomeAskAddress: "",
 };
 
 type Vars = { business?: string; total?: number; tracking?: string };
@@ -203,6 +211,10 @@ export function makeTemplates(overrides: MessageTemplates = {}, businessName = "
     welcomeBoxes: () => WELCOME_KEYS.map((key) => renderTemplate(src(key), vars()).trim()),
     // The one-time "still interested?" nudge, "" when blank (off).
     welcomeNudge: () => renderTemplate(src(WELCOME_NUDGE_KEY), vars()).trim(),
+    // What a new customer gets after a clear "yes": the owner's own text for
+    // it, else the "Ask for address" button's message.
+    welcomeAskAddress: () =>
+      renderTemplate(src(WELCOME_ASK_ADDRESS_KEY), vars()).trim() || renderTemplate(src("askAddress"), vars()).trim(),
     // Only the boxes the owner filled in, in order.
     welcomeMessages: () =>
       WELCOME_KEYS.map((key) => renderTemplate(src(key), vars()).trim()).filter(Boolean),

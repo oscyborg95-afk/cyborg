@@ -13,7 +13,13 @@ import type {
 } from "@/lib/metrics";
 import type { AdSpend, BusinessSettings, Product, TemplateKey } from "@/lib/types";
 import { DISTRICTS } from "@/lib/districts";
-import { DEFAULT_TEMPLATES, TEMPLATE_META, WELCOME_KEYS, WELCOME_NUDGE_KEY } from "@/lib/templates";
+import {
+  DEFAULT_TEMPLATES,
+  TEMPLATE_META,
+  WELCOME_ASK_ADDRESS_KEY,
+  WELCOME_KEYS,
+  WELCOME_NUDGE_KEY,
+} from "@/lib/templates";
 import { WELCOME_DAILY_CAP, WELCOME_HOURLY_CAP, hasLink, splitVariants } from "@/lib/welcome-policy";
 import { Froggy, type FroggyMood } from "../components/froggy";
 import { WelcomePhotoPicker, useWelcomePhotos } from "../components/welcome-photos";
@@ -658,8 +664,8 @@ export default function QuestPage() {
           and {WELCOME_DAILY_CAP} a day; after that, you reply by hand.
         </p>
         <p className="mb-4 font-display text-xs font-bold text-ink-soft">
-          ✅ If their first reply is a clear &ldquo;yes&rdquo; (ow, ok, mata ekak ewanna, ඔව්…), your 📍 Ask for
-          address message goes out on its own and the chat moves to Awaiting address. A question, a
+          ✅ If their first reply is a clear &ldquo;yes&rdquo; (ow, ok, mata ekak ewanna, ඔව්…), your 📍 &ldquo;When
+          they say yes&rdquo; message below goes out on its own and the chat moves to Awaiting address. A question, a
           &ldquo;no&rdquo;, or anything unclear is left for you, and nothing automatic happens once you
           have replied by hand.
         </p>
@@ -701,12 +707,23 @@ export default function QuestPage() {
               </div>
             );
           })}
-          {(() => {
-            const meta = TEMPLATE_META[WELCOME_NUDGE_KEY];
-            const versions = splitVariants(settings.templates?.[WELCOME_NUDGE_KEY] ?? "");
+          {(
+            [
+              { key: WELCOME_NUDGE_KEY, placeholder: "Blank — no nudge", what: "the nudge" },
+              {
+                key: WELCOME_ASK_ADDRESS_KEY,
+                placeholder: `Blank — your “Ask for address” message is sent:\n\n${
+                  settings.templates?.askAddress?.trim() || DEFAULT_TEMPLATES.askAddress
+                }`,
+                what: "this message",
+              },
+            ] as const
+          ).map(({ key, placeholder, what }) => {
+            const meta = TEMPLATE_META[key];
+            const versions = splitVariants(settings.templates?.[key] ?? "");
             const linked = versions.filter(hasLink).length;
             return (
-              <div className="rounded-xl border-2 border-dashed border-cardline bg-cream/50 p-3">
+              <div key={key} className="rounded-xl border-2 border-dashed border-cardline bg-cream/50 p-3">
                 <p className="mb-1 font-display text-sm font-extrabold text-ink">{meta.label}</p>
                 <p className="mb-2 font-display text-[11px] font-bold text-ink-soft">{meta.hint}</p>
                 {versions.length > 0 && (
@@ -714,26 +731,26 @@ export default function QuestPage() {
                     {versions.length} version{versions.length === 1 ? "" : "s"}
                     {linked > 0 && (
                       <span className="ml-2 text-flame-dark">
-                        ⚠️ {linked === versions.length ? "Has a link — the nudge won't be sent" : `${linked} with a link won't be sent`}
+                        ⚠️ {linked === versions.length ? `Has a link — ${what} won't be sent` : `${linked} with a link won't be sent`}
                       </span>
                     )}
                   </p>
                 )}
                 <textarea
-                  rows={3}
-                  placeholder="Blank — no nudge"
+                  rows={key === WELCOME_ASK_ADDRESS_KEY ? 5 : 3}
+                  placeholder={placeholder}
                   className="w-full rounded-xl border-2 border-cardline bg-surface px-3 py-2 text-base font-semibold text-ink outline-none focus:border-frog sm:text-sm"
-                  value={settings.templates?.[WELCOME_NUDGE_KEY] ?? ""}
+                  value={settings.templates?.[key] ?? ""}
                   onChange={(e) =>
                     setSettings({
                       ...settings,
-                      templates: { ...settings.templates, [WELCOME_NUDGE_KEY]: e.target.value },
+                      templates: { ...settings.templates, [key]: e.target.value },
                     })
                   }
                 />
               </div>
             );
-          })()}
+          })}
         </div>
         {welcomePhotos.error && (
           <p className="mt-3 font-display text-xs font-extrabold text-flame-dark">⚠️ {welcomePhotos.error}</p>
@@ -759,7 +776,12 @@ export default function QuestPage() {
         </p>
         <div className="space-y-4">
           {(Object.keys(TEMPLATE_META) as TemplateKey[])
-            .filter((key) => key !== WELCOME_NUDGE_KEY && !(WELCOME_KEYS as readonly TemplateKey[]).includes(key))
+            .filter(
+              (key) =>
+                key !== WELCOME_NUDGE_KEY &&
+                key !== WELCOME_ASK_ADDRESS_KEY &&
+                !(WELCOME_KEYS as readonly TemplateKey[]).includes(key)
+            )
             .map((key) => {
             const meta = TEMPLATE_META[key];
             const overridden = Boolean(settings.templates?.[key]);

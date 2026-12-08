@@ -72,3 +72,15 @@ test("the worker only sends a real address request", () => {
   assert.equal(workerRules.readAskAddress({ intent: "question" }), null);
   assert.equal(workerRules.readAskAddress({ askAddress: "  Address eka ewanna  " }), "Address eka ewanna");
 });
+
+import { makeTemplates } from "../lib/templates.ts";
+
+test("the after-yes message is the owner's own, else the Ask for address message", () => {
+  const fallback = makeTemplates({ askAddress: "Address eka ewanna {{business}}" }, "Daily Cart");
+  assert.equal(fallback.welcomeAskAddress(), "Address eka ewanna Daily Cart");
+  const own = makeTemplates({ askAddress: "button text", welcomeAskAddress: "Supiri! Nama, address, phone ewanna 😊" });
+  assert.equal(own.welcomeAskAddress(), "Supiri! Nama, address, phone ewanna 😊");
+  // The inbox button keeps its own text.
+  assert.equal(own.askAddress(), "button text");
+  assert.equal(makeTemplates({ welcomeAskAddress: "   " }).welcomeAskAddress(), makeTemplates({}).askAddress());
+});

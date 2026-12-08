@@ -87,7 +87,7 @@ export async function handleWelcomeReply(inbound: WelcomeReplyInbound): Promise<
   }
 
   // Same versions (---) and link guard as the welcome.
-  const askAddress = chooseWelcomeText(templates.askAddress(), customer, NUDGE_SLOT + 1);
+  const askAddress = chooseWelcomeText(templates.welcomeAskAddress(), customer, NUDGE_SLOT + 1);
   if (!askAddress) return { skipped: "no_template" };
 
   // Filed like the inbox's own button does (number of the chat they write
