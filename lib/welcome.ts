@@ -84,6 +84,9 @@ async function ensureWelcomeSchema(): Promise<void> {
       created_at timestamptz not null default now()
     );
     create index if not exists idx_welcome_sends_at on welcome_sends(created_at desc);
+    -- The customer's first reply after the welcome, read once (lib/welcome-reply.ts).
+    alter table welcome_sends add column if not exists reply_at timestamptz;
+    alter table welcome_sends add column if not exists reply_intent varchar(20) not null default '';
     -- The photos of each welcome box, in album order. Only the Oracle Object
     -- Storage file name lives here; the photo itself never enters the database.
     create table if not exists welcome_media (
@@ -127,6 +130,38 @@ async function claimWelcome(chatId: string, key: string): Promise<boolean> {
   return rowCount > 0;
 }
 
+// Claims the customer's first reply after their welcome, so it is read (and
+// answered) exactly once however many times the worker calls. False when they
+// were never welcomed, the welcome is older than the reply window, or an
+// earlier reply was already claimed.
+const memReplyClaims = new Set<string>();
+export async function claimWelcomeReply(chatIds: string[], key: string, windowMs: number): Promise<boolean> {
+  if (!usingSupabase) {
+    const id = chatIds.find((c) => memClaims.has(c));
+    if (!id || Date.now() - (memClaims.get(id) ?? 0) > windowMs || memReplyClaims.has(id)) return false;
+    memReplyClaims.add(id);
+    return true;
+  }
+  await ensureWelcomeSchema();
+  const { rowCount } = await queryDatabase(
+    `update welcome_sends set reply_at = now()
+      where (chat_id = any($1::varchar[]) or ($2 <> '' and phone_key = $2))
+        and reply_at is null
+        and created_at > now() - ($3::int * interval '1 millisecond')`,
+    [chatIds, key, Math.round(windowMs)]
+  );
+  return rowCount > 0;
+}
+
+export async function recordWelcomeReplyIntent(chatIds: string[], key: string, intent: string): Promise<void> {
+  if (!usingSupabase) return;
+  await queryDatabase(
+    `update welcome_sends set reply_intent = $3
+      where chat_id = any($1::varchar[]) or ($2 <> '' and phone_key = $2)`,
+    [chatIds, key, intent]
+  );
+}
+
 // Welcomes started in the last hour and day, for the flood caps.
 async function recentWelcomes(): Promise<{ hour: number; day: number }> {
   if (!usingSupabase) {
@@ -151,7 +186,7 @@ async function recordWelcomeCount(chatId: string, messages: number): Promise<voi
   await queryDatabase("update welcome_sends set messages = $2 where chat_id = $1", [chatId, messages]);
 }
 
-async function hasOrder(key: string): Promise<boolean> {
+export async function hasOrder(key: string): Promise<boolean> {
   if (!usingSupabase) {
     const orders = await listAllOrders();
     return orders.some((o) => phoneKey(o.phone_number) === key || phoneKey(o.phone_2 ?? "") === key);

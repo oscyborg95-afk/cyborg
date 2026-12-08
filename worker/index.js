@@ -22,7 +22,8 @@
 //   POST /read { chatId }            → { ok } — mark chat read on the phone (blue ticks)
 //   POST /typing { chatId, state }   → { ok } — "composing" | "paused" presence
 // After the automatic welcome, one "still interested?" nudge may follow if the
-// customer stays silent (worker/nudge.js).
+// customer stays silent, and a clear "yes" to it gets the address request
+// (worker/nudge.js, lib/welcome-reply.ts).
 //   POST /logout                     → { ok } — unlink this device and generate a fresh QR
 //   POST /mock/incoming { chatId, body, name?, altJid? }  (mock mode only; unknown chatId = new customer)
 // Socket.io events: "wa:message", "wa:update" ({ id, chatId, status }),
@@ -35,7 +36,7 @@ const http = require("http");
 const cors = require("cors");
 const { Server } = require("socket.io");
 const { bearerToken, verifyWorkerAccessToken } = require("./access");
-const { nudgeBlockReason, readNudge } = require("./nudge");
+const { nudgeBlockReason, ownerWroteBesides, readAskAddress, readNudge } = require("./nudge");
 
 // Pull DATABASE_URL (and friends) from the app's .env.local when running
 // locally; deployed platforms inject real env vars instead.
@@ -342,6 +343,57 @@ async function runWelcome(chatId, steps) {
 // "typing…" pause right before it goes out.
 const pendingNudges = new Map(); // chatId -> { timer, chatIds, cancelled }
 
+// The messages this worker sent on its own to each newly welcomed customer
+// (welcome, nudge, address request), kept for a day. On the customer's next
+// reply the app is told whether anyone else wrote since; after a restart this
+// is empty, the answer is "unknown", and nothing automatic happens.
+const AUTOMATED_TTL_MS = 24 * 3_600_000;
+const automatedChats = new Map(); // chatId -> { ids: Set, chatIds, at }
+
+function rememberAutomated(chatIds, ids) {
+  const now = Date.now();
+  for (const [id, entry] of automatedChats) if (now - entry.at > AUTOMATED_TTL_MS) automatedChats.delete(id);
+  const existing = chatIds.map((id) => automatedChats.get(id)).find(Boolean);
+  const entry = existing ?? { ids: new Set(), chatIds, at: now };
+  for (const id of ids) if (id) entry.ids.add(id);
+  for (const id of chatIds) automatedChats.set(id, entry);
+}
+
+// true / false once we know, null when this chat was not welcomed by us
+// (or not within the last day).
+async function ownerRepliedSinceWelcome(chatIds) {
+  const entry = chatIds.map((id) => automatedChats.get(id)).find(Boolean);
+  if (!entry || Date.now() - entry.at > AUTOMATED_TTL_MS || !waOps.history) return null;
+  try {
+    const history = [];
+    for (const id of entry.chatIds) history.push(...((await waOps.history(id)) ?? []));
+    return ownerWroteBesides(history, entry.ids);
+  } catch {
+    return null;
+  }
+}
+
+// The step after a clear "yes": read their reply, "typing…", then the owner's
+// address request.
+async function runAskAddress(chatId, chatIds, text) {
+  try {
+    await waOps.read(chatId).catch(() => {});
+    await pause(800 + Math.random() * 1_500);
+    await waOps.typing(chatId, "composing").catch(() => {});
+    await pause(typingPause(text));
+    // A hand reply that landed in the meantime wins.
+    if (await ownerRepliedSinceWelcome(chatIds)) {
+      console.log("[cyborg-wa-worker] address request skipped (owner_replied)");
+      return;
+    }
+    const id = await waOps.send(chatId, { text });
+    rememberAutomated(chatIds, [id]);
+    console.log("[cyborg-wa-worker] address request sent after a yes");
+  } finally {
+    await waOps.typing(chatId, "paused").catch(() => {});
+  }
+}
+
 function cancelNudge(chatId) {
   const pending = pendingNudges.get(chatId);
   if (!pending) return;
@@ -372,7 +424,7 @@ function scheduleNudge({ chatId, phoneChatId, nudge, lastInboundTs, welcomeIds }
         console.log("[cyborg-wa-worker] welcome nudge skipped (customer_replied)");
         return;
       }
-      await waOps.send(chatId, { text: nudge.text });
+      rememberAutomated(chatIds, [await waOps.send(chatId, { text: nudge.text })]);
       console.log("[cyborg-wa-worker] welcome nudge sent");
     } catch (err) {
       console.error("[cyborg-wa-worker] welcome nudge failed:", err.message);
@@ -429,6 +481,8 @@ function notifyInbound(msg) {
     inboundTimers.delete(msg.chatId);
     try {
       const phoneChatId = await phoneJidFor(msg.chatId, altJid);
+      const chatIds = [...new Set([msg.chatId, phoneChatId].filter(Boolean))];
+      const ownerReplied = await ownerRepliedSinceWelcome(chatIds);
       const res = await fetch(new URL("/api/whatsapp/inbound", base), {
         method: "POST",
         headers: {
@@ -436,7 +490,13 @@ function notifyInbound(msg) {
           Authorization: `Bearer ${secret}`,
           "x-tenant-id": TENANT_ID,
         },
-        body: JSON.stringify({ chatId: msg.chatId, phoneChatId, timestamp: firstTs, body: bodies.join("\n") }),
+        body: JSON.stringify({
+          chatId: msg.chatId,
+          phoneChatId,
+          timestamp: firstTs,
+          body: bodies.join("\n"),
+          ownerReplied,
+        }),
         signal: AbortSignal.timeout(55_000),
       });
       const data = await res.json().catch(() => null);
@@ -446,6 +506,7 @@ function notifyInbound(msg) {
         try {
           const ids = await runWelcome(msg.chatId, data.welcome.send);
           console.log(`[cyborg-wa-worker] welcome sent to new customer (${ids.length} messages)`);
+          rememberAutomated(chatIds, ids);
           const nudge = readNudge(data.welcome.nudge);
           // Only after a welcome that fully went out: a half-sent one already
           // looks broken, a nudge on top would look worse.
@@ -455,6 +516,14 @@ function notifyInbound(msg) {
         } catch (err) {
           console.error("[cyborg-wa-worker] welcome send failed:", err.message);
         }
+      } else if (readAskAddress(data?.reply)) {
+        try {
+          await runAskAddress(msg.chatId, chatIds, readAskAddress(data.reply));
+        } catch (err) {
+          console.error("[cyborg-wa-worker] address request failed:", err.message);
+        }
+      } else if (data?.reply?.intent) {
+        console.log(`[cyborg-wa-worker] reply after welcome read as "${data.reply.intent}" — left for the owner`);
       }
     } catch (err) {
       console.error("[cyborg-wa-worker] inbound hook offline:", err.message);

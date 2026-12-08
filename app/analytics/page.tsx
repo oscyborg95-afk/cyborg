@@ -657,6 +657,12 @@ export default function QuestPage() {
           same text. Links are never sent automatically. At most {WELCOME_HOURLY_CAP} welcomes an hour
           and {WELCOME_DAILY_CAP} a day; after that, you reply by hand.
         </p>
+        <p className="mb-4 font-display text-xs font-bold text-ink-soft">
+          ✅ If their first reply is a clear &ldquo;yes&rdquo; (ow, ok, mata ekak ewanna, ඔව්…), your 📍 Ask for
+          address message goes out on its own and the chat moves to Awaiting address. A question, a
+          &ldquo;no&rdquo;, or anything unclear is left for you, and nothing automatic happens once you
+          have replied by hand.
+        </p>
         <div className="space-y-4">
           {WELCOME_KEYS.map((key, slot) => {
             const meta = TEMPLATE_META[key];

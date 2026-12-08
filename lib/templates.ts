@@ -18,7 +18,7 @@ export const TEMPLATE_META: Record<
 > = {
   askAddress: {
     label: "📍 Ask for address",
-    hint: "Sent when you tap “Ask for address” in the chat action bar.",
+    hint: "Sent when you tap “Ask for address” in the chat action bar — and automatically when a brand-new customer answers the welcome with a clear “yes”.",
     placeholders: [],
   },
   codConfirm: {

@@ -46,4 +46,26 @@ function nudgeBlockReason(history, lastInboundTs, welcomeIds) {
   return null;
 }
 
-module.exports = { clampNudgeDelay, nudgeBlockReason, readNudge, NUDGE_MAX_DELAY_MS, NUDGE_MIN_DELAY_MS };
+// True when someone on our side wrote anything that is not one of the
+// automatic messages (welcome, nudge, address request) — a person is handling
+// the chat, so the automation steps back.
+function ownerWroteBesides(history, automatedIds) {
+  const ours = automatedIds instanceof Set ? automatedIds : new Set(automatedIds || []);
+  return (history || []).some((m) => m && m.fromMe && !ours.has(m.id));
+}
+
+// The address request the app asks for after a clear "yes", or null.
+function readAskAddress(reply) {
+  const text = typeof reply?.askAddress === "string" ? reply.askAddress.trim() : "";
+  return text ? text.slice(0, 4_000) : null;
+}
+
+module.exports = {
+  clampNudgeDelay,
+  nudgeBlockReason,
+  ownerWroteBesides,
+  readAskAddress,
+  readNudge,
+  NUDGE_MAX_DELAY_MS,
+  NUDGE_MIN_DELAY_MS,
+};
