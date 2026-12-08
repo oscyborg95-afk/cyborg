@@ -13,7 +13,7 @@ import type {
 } from "@/lib/metrics";
 import type { AdSpend, BusinessSettings, Product, TemplateKey } from "@/lib/types";
 import { DISTRICTS } from "@/lib/districts";
-import { DEFAULT_TEMPLATES, TEMPLATE_META, WELCOME_KEYS } from "@/lib/templates";
+import { DEFAULT_TEMPLATES, TEMPLATE_META, WELCOME_KEYS, WELCOME_NUDGE_KEY } from "@/lib/templates";
 import { WELCOME_DAILY_CAP, WELCOME_HOURLY_CAP, hasLink, splitVariants } from "@/lib/welcome-policy";
 import { Froggy, type FroggyMood } from "../components/froggy";
 import { WelcomePhotoPicker, useWelcomePhotos } from "../components/welcome-photos";
@@ -695,6 +695,39 @@ export default function QuestPage() {
               </div>
             );
           })}
+          {(() => {
+            const meta = TEMPLATE_META[WELCOME_NUDGE_KEY];
+            const versions = splitVariants(settings.templates?.[WELCOME_NUDGE_KEY] ?? "");
+            const linked = versions.filter(hasLink).length;
+            return (
+              <div className="rounded-xl border-2 border-dashed border-cardline bg-cream/50 p-3">
+                <p className="mb-1 font-display text-sm font-extrabold text-ink">{meta.label}</p>
+                <p className="mb-2 font-display text-[11px] font-bold text-ink-soft">{meta.hint}</p>
+                {versions.length > 0 && (
+                  <p className="mb-2 font-display text-[11px] font-extrabold text-ink-soft">
+                    {versions.length} version{versions.length === 1 ? "" : "s"}
+                    {linked > 0 && (
+                      <span className="ml-2 text-flame-dark">
+                        ⚠️ {linked === versions.length ? "Has a link — the nudge won't be sent" : `${linked} with a link won't be sent`}
+                      </span>
+                    )}
+                  </p>
+                )}
+                <textarea
+                  rows={3}
+                  placeholder="Blank — no nudge"
+                  className="w-full rounded-xl border-2 border-cardline bg-surface px-3 py-2 text-base font-semibold text-ink outline-none focus:border-frog sm:text-sm"
+                  value={settings.templates?.[WELCOME_NUDGE_KEY] ?? ""}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      templates: { ...settings.templates, [WELCOME_NUDGE_KEY]: e.target.value },
+                    })
+                  }
+                />
+              </div>
+            );
+          })()}
         </div>
         {welcomePhotos.error && (
           <p className="mt-3 font-display text-xs font-extrabold text-flame-dark">⚠️ {welcomePhotos.error}</p>
@@ -720,7 +753,7 @@ export default function QuestPage() {
         </p>
         <div className="space-y-4">
           {(Object.keys(TEMPLATE_META) as TemplateKey[])
-            .filter((key) => !(WELCOME_KEYS as readonly TemplateKey[]).includes(key))
+            .filter((key) => key !== WELCOME_NUDGE_KEY && !(WELCOME_KEYS as readonly TemplateKey[]).includes(key))
             .map((key) => {
             const meta = TEMPLATE_META[key];
             const overridden = Boolean(settings.templates?.[key]);

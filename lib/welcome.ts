@@ -25,6 +25,8 @@ import {
   isFirstContact,
   isFreshInbound,
   isPersonChat,
+  NUDGE_SLOT,
+  nudgeDelayMs,
   WELCOME_PHOTOS_PER_BOX,
   WELCOME_SLOTS,
   welcomeCapReached,
@@ -48,7 +50,15 @@ export interface WelcomeStep {
   media: { url: string; key: string; mime: string }[];
 }
 
-export type WelcomeResult = { send: WelcomeStep[] } | { skipped: WelcomeSkipReason };
+// The one-time follow-up the worker sends if the customer stays silent.
+export interface WelcomeNudge {
+  text: string;
+  delayMs: number;
+}
+
+export type WelcomeResult =
+  | { send: WelcomeStep[]; nudge: WelcomeNudge | null }
+  | { skipped: WelcomeSkipReason };
 
 const g = globalThis as unknown as {
   __welcomeSchemaReady?: Set<string>;
@@ -269,7 +279,8 @@ export async function handleWelcomeInbound(inbound: WelcomeInbound): Promise<Wel
   if (!isFreshInbound(timestamp, Date.now())) return { skipped: "stale" };
 
   const settings = await getSettings();
-  const boxes = makeTemplates(settings.templates, settings.business_name).welcomeBoxes();
+  const templates = makeTemplates(settings.templates, settings.business_name);
+  const boxes = templates.welcomeBoxes();
   // Photos only when Storage is set up; otherwise the text still goes out.
   const media = storageConfigured() ? await listWelcomeMedia() : [];
   if (boxes.every((box) => !box) && media.length === 0) return { skipped: "no_messages" };
@@ -324,6 +335,10 @@ export async function handleWelcomeInbound(inbound: WelcomeInbound): Promise<Wel
       mime: m.mime,
     })),
   }));
+  // Same link guard and per-customer version choice as the boxes.
+  const nudgeBox = templates.welcomeNudge();
+  const nudgeText = nudgeBox ? chooseWelcomeText(nudgeBox, key || chatId, NUDGE_SLOT) : "";
+  const nudge = nudgeText ? { text: nudgeText, delayMs: nudgeDelayMs() } : null;
   const messages = send.reduce((n, step) => n + Math.max(1, step.media.length), 0);
   await recordWelcomeCount(chatId, messages).catch(() => null);
 
@@ -336,5 +351,5 @@ export async function handleWelcomeInbound(inbound: WelcomeInbound): Promise<Wel
       payload: { welcome: true, messages },
     }).catch(() => null);
   }
-  return { send };
+  return { send, nudge };
 }

@@ -123,3 +123,21 @@ export function welcomeSendPlan(texts: string[], photoCounts: number[]): Welcome
   }
   return plan;
 }
+
+// ── The one-time nudge ─────────────────────────────────────────────────────
+// Customers often read the welcome and go quiet. One short nudge a minute or
+// two later ("would you like to order?") brings many back. Exactly one, ever:
+// a second chase of someone who read and ignored us is what gets reported.
+// The worker holds the timer and drops it the moment the customer writes or
+// the owner replies by hand (see worker/nudge.js).
+export const NUDGE_DELAY_MIN_MS = 60_000;
+export const NUDGE_DELAY_MAX_MS = 120_000;
+
+// How long after the welcome's last message the nudge waits. Randomised so it
+// never lands on a mechanical exact minute.
+export function nudgeDelayMs(random: () => number = Math.random): number {
+  return Math.round(NUDGE_DELAY_MIN_MS + random() * (NUDGE_DELAY_MAX_MS - NUDGE_DELAY_MIN_MS));
+}
+
+// The slot index the nudge's version choice is hashed under, after the boxes.
+export const NUDGE_SLOT = WELCOME_SLOTS;

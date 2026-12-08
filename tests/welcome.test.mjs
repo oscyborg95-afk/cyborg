@@ -158,3 +158,55 @@ test("only a plain phone chat id is accepted as the number behind a privacy ID",
   assert.equal(validPhoneChatId(null), null);
   assert.equal(validPhoneChatId("x@s.whatsapp.net"), null);
 });
+
+// ── The one-time nudge after the welcome ──────────────────────────────────
+import { createRequire } from "node:module";
+import { NUDGE_DELAY_MAX_MS, NUDGE_DELAY_MIN_MS, nudgeDelayMs } from "../lib/welcome-policy.ts";
+const nudgeRules = createRequire(import.meta.url)("../worker/nudge.js");
+
+test("the nudge is off until the owner writes it", () => {
+  assert.equal(makeTemplates({}).welcomeNudge(), "");
+  assert.equal(makeTemplates({ welcomeNudge: "Order karannada? {{business}}" }, "Daily Cart").welcomeNudge(), "Order karannada? Daily Cart");
+  // It is not one of the welcome boxes, so it never goes out with them.
+  assert.deepEqual(makeTemplates({ welcomeNudge: "x" }).welcomeBoxes(), ["", "", "", ""]);
+});
+
+test("the nudge waits one to two minutes", () => {
+  assert.equal(nudgeDelayMs(() => 0), NUDGE_DELAY_MIN_MS);
+  assert.equal(nudgeDelayMs(() => 1), NUDGE_DELAY_MAX_MS);
+  assert.equal(NUDGE_DELAY_MIN_MS, 60_000);
+  assert.equal(NUDGE_DELAY_MAX_MS, 120_000);
+});
+
+test("the worker only accepts a real nudge and keeps its wait sane", () => {
+  assert.equal(nudgeRules.readNudge(null), null);
+  assert.equal(nudgeRules.readNudge({ text: "   " }), null);
+  assert.deepEqual(nudgeRules.readNudge({ text: " hi ", delayMs: 90_000 }), { text: "hi", delayMs: 90_000 });
+  assert.equal(nudgeRules.readNudge({ text: "hi", delayMs: 5 }).delayMs, nudgeRules.NUDGE_MIN_DELAY_MS);
+  assert.equal(nudgeRules.readNudge({ text: "hi", delayMs: 9e9 }).delayMs, nudgeRules.NUDGE_MAX_DELAY_MS);
+  assert.equal(nudgeRules.readNudge({ text: "hi", delayMs: "x" }).delayMs, 90_000);
+});
+
+test("no nudge once the customer or the owner has replied", () => {
+  const { nudgeBlockReason } = nudgeRules;
+  const burst = [
+    { id: "c1", fromMe: false, timestamp: 1_000 },
+    { id: "c2", fromMe: false, timestamp: 2_000 },
+  ];
+  const welcome = [
+    { id: "w1", fromMe: true, timestamp: 30_000 },
+    { id: "w2", fromMe: true, timestamp: 35_000 },
+  ];
+  const ids = ["w1", "w2"];
+  // Silent after the welcome: nudge.
+  assert.equal(nudgeBlockReason([...burst, ...welcome], 2_000, ids), null);
+  // They wrote again (even mid-welcome): no nudge.
+  assert.equal(
+    nudgeBlockReason([...burst, { id: "w1", fromMe: true, timestamp: 30_000 }, { id: "c3", fromMe: false, timestamp: 31_000 }], 2_000, ids),
+    "customer_replied"
+  );
+  // The owner answered by hand, from the phone or the dashboard: no nudge.
+  assert.equal(nudgeBlockReason([...burst, ...welcome, { id: "o1", fromMe: true, timestamp: 40_000 }], 2_000, ids), "owner_replied");
+  // Nothing of the welcome went out: no nudge.
+  assert.equal(nudgeBlockReason(burst, 2_000, []), "welcome_not_sent");
+});

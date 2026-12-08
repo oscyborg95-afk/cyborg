@@ -21,6 +21,8 @@
 //   POST /send { chatId, text, media? { mime, data } } → { ok }
 //   POST /read { chatId }            → { ok } — mark chat read on the phone (blue ticks)
 //   POST /typing { chatId, state }   → { ok } — "composing" | "paused" presence
+// After the automatic welcome, one "still interested?" nudge may follow if the
+// customer stays silent (worker/nudge.js).
 //   POST /logout                     → { ok } — unlink this device and generate a fresh QR
 //   POST /mock/incoming { chatId, body, name?, altJid? }  (mock mode only; unknown chatId = new customer)
 // Socket.io events: "wa:message", "wa:update" ({ id, chatId, status }),
@@ -33,6 +35,7 @@ const http = require("http");
 const cors = require("cors");
 const { Server } = require("socket.io");
 const { bearerToken, verifyWorkerAccessToken } = require("./access");
+const { nudgeBlockReason, readNudge } = require("./nudge");
 
 // Pull DATABASE_URL (and friends) from the app's .env.local when running
 // locally; deployed platforms inject real env vars instead.
@@ -270,7 +273,8 @@ function emitMessage(msg) {
 
 // What "read", "typing" and "send" mean differs between live WhatsApp and the
 // mock; each mode fills these in. The welcome runner only uses these.
-const waOps = { read: null, typing: null, send: null, album: null };
+// send resolves to the sent message's id; history lists a chat's stored messages.
+const waOps = { read: null, typing: null, send: null, album: null, history: null };
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // Mirrors typingPauseMs in lib/welcome-policy.ts: longer text, longer typing.
@@ -284,9 +288,10 @@ const typingPause = (text) => 1_500 + Math.min(String(text || "").length, 300) *
 // album starts so its count is right; one that fails to download is left out
 // and its caption moves to the next. Runs here rather than in the app because
 // a long welcome outlasts a Vercel function.
+// Resolves to the ids of the messages that went out.
 async function runWelcome(chatId, steps) {
-  if (!Array.isArray(steps) || steps.length === 0 || !waOps.send) return 0;
-  let sent = 0;
+  const ids = [];
+  if (!Array.isArray(steps) || steps.length === 0 || !waOps.send) return ids;
   try {
     await waOps.read(chatId).catch(() => {});
     await pause(1_000 + Math.random() * 2_000);
@@ -315,23 +320,68 @@ async function runWelcome(chatId, steps) {
       let caption = text;
       for (const [i, photo] of photos.entries()) {
         try {
-          await waOps.send(chatId, { text: caption, image: photo.buffer, mime: photo.mime, albumKey });
+          ids.push(await waOps.send(chatId, { text: caption, image: photo.buffer, mime: photo.mime, albumKey }));
           caption = "";
-          sent++;
         } catch (err) {
           console.error("[cyborg-wa-worker] welcome photo failed:", err.message);
         }
         if (i < photos.length - 1) await pause(700 + Math.random() * 900);
       }
-      if (caption) {
-        await waOps.send(chatId, { text: caption });
-        sent++;
-      }
+      if (caption) ids.push(await waOps.send(chatId, { text: caption }));
     }
   } finally {
     await waOps.typing(chatId, "paused").catch(() => {});
   }
-  return sent;
+  return ids;
+}
+
+// The one-time nudge after a welcome, if the customer goes quiet. Held in
+// memory only: a worker restart simply drops it, and a missed nudge is far
+// better than a wrong one. Keyed by every chat id the customer has (privacy
+// ID and phone), so a message on either cancels it — even during the
+// "typing…" pause right before it goes out.
+const pendingNudges = new Map(); // chatId -> { timer, chatIds, cancelled }
+
+function cancelNudge(chatId) {
+  const pending = pendingNudges.get(chatId);
+  if (!pending) return;
+  pending.cancelled = true;
+  clearTimeout(pending.timer);
+  for (const id of pending.chatIds) pendingNudges.delete(id);
+}
+
+function scheduleNudge({ chatId, phoneChatId, nudge, lastInboundTs, welcomeIds }) {
+  const chatIds = [...new Set([chatId, phoneChatId].filter(Boolean))];
+  for (const id of chatIds) cancelNudge(id);
+  const entry = { timer: null, chatIds, cancelled: false };
+  const done = () => {
+    for (const id of chatIds) if (pendingNudges.get(id) === entry) pendingNudges.delete(id);
+  };
+  entry.timer = setTimeout(async () => {
+    try {
+      const history = [];
+      for (const id of chatIds) history.push(...((await waOps.history?.(id)) ?? []));
+      const blocked = nudgeBlockReason(history, lastInboundTs, welcomeIds);
+      if (blocked) {
+        console.log(`[cyborg-wa-worker] welcome nudge skipped (${blocked})`);
+        return;
+      }
+      await waOps.typing(chatId, "composing").catch(() => {});
+      await pause(typingPause(nudge.text));
+      if (entry.cancelled) {
+        console.log("[cyborg-wa-worker] welcome nudge skipped (customer_replied)");
+        return;
+      }
+      await waOps.send(chatId, { text: nudge.text });
+      console.log("[cyborg-wa-worker] welcome nudge sent");
+    } catch (err) {
+      console.error("[cyborg-wa-worker] welcome nudge failed:", err.message);
+    } finally {
+      done();
+      await waOps.typing(chatId, "paused").catch(() => {});
+    }
+  }, nudge.delayMs);
+  for (const id of chatIds) pendingNudges.set(id, entry);
 }
 
 // WhatsApp increasingly identifies customers by a privacy ID (…@lid) instead
@@ -360,6 +410,8 @@ async function phoneJidFor(chatId, altJid) {
 const inboundTimers = new Map();
 function notifyInbound(msg) {
   if (msg.fromMe) return;
+  // They wrote back: the welcome worked, no nudge.
+  cancelNudge(msg.chatId);
   const base = process.env.APP_URL;
   const secret = process.env.CRON_SECRET;
   if (!base || !secret || !TENANT_ID) return;
@@ -369,6 +421,8 @@ function notifyInbound(msg) {
   if (pending) clearTimeout(pending.timer);
   // Keep the burst's first timestamp: it is what "first contact" is measured from.
   const firstTs = pending ? Math.min(pending.firstTs, msg.timestamp) : msg.timestamp;
+  // And its last: anything newer from them after the welcome is a reply.
+  const lastTs = pending ? Math.max(pending.lastTs, msg.timestamp) : msg.timestamp;
   const bodies = [...(pending?.bodies ?? []), msg.body].slice(-10);
   const altJid = msg.altJid || pending?.altJid || "";
   const timer = setTimeout(async () => {
@@ -390,8 +444,14 @@ function notifyInbound(msg) {
         console.error(`[cyborg-wa-worker] inbound hook failed (${res.status}): ${JSON.stringify(data).slice(0, 180)}`);
       } else if (data?.welcome?.send) {
         try {
-          const sent = await runWelcome(msg.chatId, data.welcome.send);
-          console.log(`[cyborg-wa-worker] welcome sent to new customer (${sent} messages)`);
+          const ids = await runWelcome(msg.chatId, data.welcome.send);
+          console.log(`[cyborg-wa-worker] welcome sent to new customer (${ids.length} messages)`);
+          const nudge = readNudge(data.welcome.nudge);
+          // Only after a welcome that fully went out: a half-sent one already
+          // looks broken, a nudge on top would look worse.
+          if (nudge && ids.length > 0) {
+            scheduleNudge({ chatId: msg.chatId, phoneChatId, nudge, lastInboundTs: lastTs, welcomeIds: ids });
+          }
         } catch (err) {
           console.error("[cyborg-wa-worker] welcome send failed:", err.message);
         }
@@ -400,7 +460,7 @@ function notifyInbound(msg) {
       console.error("[cyborg-wa-worker] inbound hook offline:", err.message);
     }
   }, minDelay + Math.round(Math.random() * jitter));
-  inboundTimers.set(msg.chatId, { timer, firstTs, bodies, altJid });
+  inboundTimers.set(msg.chatId, { timer, firstTs, lastTs, bodies, altJid });
 }
 
 function setReady(value) {
@@ -482,7 +542,9 @@ if (MOCK) {
     if (image) mockMedia.set(msg.id, { mime: mime || "image/jpeg", data: image.toString("base64") });
     chat.messages.push(msg);
     emitMessage(msg);
+    return msg.id;
   };
+  waOps.history = async (chatId) => chats.get(chatId)?.messages ?? [];
 
   function seedChat(id, name, messages) {
     chats.set(id, {
@@ -1492,7 +1554,9 @@ waOps.send = async (chatId, { text, image, mime, albumKey }) => {
       })
       .catch((err) => console.error("[cyborg-wa-worker] failed to store sent message:", err.message));
   }
+  return sent?.key?.id ?? null;
 };
+waOps.history = (chatId) => listMessages(chatId);
 
 // Listen immediately — /qr and /health must be reachable before the scan.
 server.listen(PORT, LISTEN_HOST, () => {
