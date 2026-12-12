@@ -73,12 +73,16 @@ function describeMatch(m: DuplicateMatch<RelatedOrder>, inBatch: boolean): strin
 // "unprinted": every booked order whose invoice hasn't been printed yet,
 // whatever day it was dispatched — the default, so leftovers from yesterday's
 // half-printed batch are simply waiting here.
-// "history": invoices already printed, grouped by when they were printed, so a
-// lost or spoiled batch can be reprinted.
+// "history": every batch sent to the printer, grouped by when, so a lost or
+// spoiled batch can be reprinted — and one nobody confirmed can still be marked
+// printed.
 type DateFilterMode = "unprinted" | "single" | "range" | "all" | "history";
 
 const printedLabel = (iso: string) =>
   new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+// Went to the printer, but nobody said whether the paper came out.
+const isUnconfirmed = (o: Order) => Boolean(o.invoice_sent_at && !o.invoice_printed_at);
 
 // Units on one invoice: every line's qty added up; a legacy single-item order
 // (no line items) is one unit. More than one means more to pick and pack.
@@ -162,10 +166,11 @@ export default function InvoicesPage() {
         setManifests(data.manifests);
         setRelated(data.related);
         // Already-printed invoices start unticked, so a date batch defaults to
-        // only what still needs printing; tick one to reprint it. In print
-        // history that is everything — pick a batch to reprint.
+        // only what still needs printing; tick one to reprint it. So do ones
+        // sent to the printer but never confirmed, or a forgotten "Yes" would
+        // print them twice. In print history that is everything.
         setExcluded(
-          new Set((data.orders as Order[]).filter((o) => o.invoice_printed_at).map((o) => o.id))
+          new Set((data.orders as Order[]).filter((o) => o.invoice_printed_at || o.invoice_sent_at).map((o) => o.id))
         );
         setLoadError(null);
       } catch (err) {
@@ -230,16 +235,19 @@ export default function InvoicesPage() {
         : orders
             .filter((o) => manifestByOrder.has(o.id) && o.order_status !== "cancelled")
             .filter((o) => filterMode !== "unprinted" || !o.invoice_printed_at)
-            .filter((o) => filterMode !== "history" || o.invoice_printed_at)
+            .filter((o) => filterMode !== "history" || o.invoice_printed_at || o.invoice_sent_at)
             .sort((a, b) =>
               filterMode === "history"
-                ? (b.invoice_printed_at ?? "").localeCompare(a.invoice_printed_at ?? "") ||
+                ? (b.invoice_printed_at ?? b.invoice_sent_at ?? "").localeCompare(
+                    a.invoice_printed_at ?? a.invoice_sent_at ?? ""
+                  ) ||
                   a.created_at.localeCompare(b.created_at)
                 : a.created_at.localeCompare(b.created_at)
             ),
     [orders, manifestByOrder, batchQuery, filterMode]
   );
   const printedInBatch = eligible.filter((o) => o.invoice_printed_at).length;
+  const unconfirmedInBatch = eligible.filter(isUnconfirmed).length;
   const cancelledInBatch = batchQuery === null ? 0 : orders.filter((o) => o.order_status === "cancelled").length;
 
   // Possible duplicates: same customer phone, another live order within 72h —
@@ -285,15 +293,18 @@ export default function InvoicesPage() {
       : listOnly === "multi"
         ? eligible.filter((o) => multiUnit.has(o.id))
         : eligible;
-  // Print history groups by print run: one confirmation stamps the whole batch
-  // with the same instant, so equal stamps = one stack of paper.
+  // Print history groups by print run: the whole batch is stamped with the same
+  // instant, so equal stamps = one stack of paper.
   const listGroups = useMemo(() => {
-    if (filterMode !== "history") return [{ key: "all", printedAt: null as string | null, orders: listed }];
-    const groups: Array<{ key: string; printedAt: string | null; orders: Order[] }> = [];
+    if (filterMode !== "history") return [{ key: "all", at: null as string | null, unconfirmed: false, orders: listed }];
+    const groups: Array<{ key: string; at: string | null; unconfirmed: boolean; orders: Order[] }> = [];
     for (const o of listed) {
+      const unconfirmed = isUnconfirmed(o);
+      const at = o.invoice_printed_at ?? o.invoice_sent_at ?? null;
+      const key = `${unconfirmed ? "sent" : "printed"}:${at}`;
       const last = groups[groups.length - 1];
-      if (last && last.key === o.invoice_printed_at) last.orders.push(o);
-      else groups.push({ key: o.invoice_printed_at ?? "", printedAt: o.invoice_printed_at ?? null, orders: [o] });
+      if (last && last.key === key) last.orders.push(o);
+      else groups.push({ key, at, unconfirmed, orders: [o] });
     }
     return groups;
   }, [filterMode, listed]);
@@ -307,6 +318,10 @@ export default function InvoicesPage() {
       for (const o of laterDuplicates) next.add(o.id);
       return next;
     });
+
+  // The whole unconfirmed run, even when the list is narrowed to flagged ones.
+  const unconfirmedBatch = (sentAt: string | null) =>
+    eligible.filter((o) => isUnconfirmed(o) && o.invoice_sent_at === sentAt).map((o) => o.id);
 
   // Tick exactly this print run (and nothing else) for a reprint.
   const selectOnly = (ids: string[]) => {
@@ -337,12 +352,10 @@ export default function InvoicesPage() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Could not save the print status");
-      const stamps = new Map<string, string | null>(
-        (data.updated as Array<{ id: string; invoice_printed_at: string | null }>).map((u) => [u.id, u.invoice_printed_at])
+      const stamps = new Map(
+        (data.updated as Array<Pick<Order, "id" | "invoice_printed_at" | "invoice_sent_at">>).map((u) => [u.id, u])
       );
-      setOrders((prev) =>
-        prev.map((o) => (stamps.has(o.id) ? { ...o, invoice_printed_at: stamps.get(o.id) ?? null } : o))
-      );
+      setOrders((prev) => prev.map((o) => (stamps.has(o.id) ? { ...o, ...stamps.get(o.id) } : o)));
       setExcluded((prev) => {
         const next = new Set(prev);
         for (const id of stamps.keys()) {
@@ -356,6 +369,28 @@ export default function InvoicesPage() {
       setMarkError(err instanceof Error ? err.message : "Could not save the print status");
     } finally {
       setMarking(false);
+    }
+  };
+
+  // Save the batch to print history as soon as it goes to the printer, so it can
+  // still be marked printed later if the question below goes unanswered.
+  const recordSent = async (ids: string[]) => {
+    try {
+      const res = await fetch("/api/invoices/printed", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids, sent: true }),
+        keepalive: true, // survives closing the tab right after printing
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      // Only the sent stamp: "Yes, mark printed" may already have been saved.
+      const sentAt = new Map(
+        (data.updated as Array<Pick<Order, "id" | "invoice_sent_at">>).map((u) => [u.id, u.invoice_sent_at])
+      );
+      setOrders((prev) => prev.map((o) => (sentAt.has(o.id) ? { ...o, invoice_sent_at: sentAt.get(o.id) } : o)));
+    } catch {
+      setMarkError("This batch could not be saved to Print history. Mark it printed now so it isn't printed twice.");
     }
   };
 
@@ -373,7 +408,10 @@ export default function InvoicesPage() {
       snapshot = selectedIdsRef.current;
     };
     const onAfter = () => {
-      if (snapshot.length) setPrintCheck(snapshot);
+      if (!snapshot.length) return;
+      setMarkError(null);
+      setPrintCheck(snapshot);
+      void recordSent(snapshot);
     };
     window.addEventListener("beforeprint", onBefore);
     window.addEventListener("afterprint", onAfter);
@@ -626,7 +664,7 @@ export default function InvoicesPage() {
               {filterMode === "unprinted"
                 ? "New dispatches show up here until you confirm their invoices printed."
                 : filterMode === "history"
-                ? "Once you confirm a batch printed, it shows up here so you can reprint it."
+                ? "Every batch you print shows up here, so you can mark it printed or reprint it."
                 : "Invoices appear here once orders are dispatched with a tracking ID."}
             </p>
           </Card>
@@ -635,6 +673,20 @@ export default function InvoicesPage() {
         {(loadError || markError) && (
           <Card className="!border-flame bg-flame-tint p-4">
             <p role="alert" className="font-display text-sm font-bold text-flame-dark">⚠️ {loadError || markError}</p>
+          </Card>
+        )}
+
+        {filterMode !== "history" && unconfirmedInBatch > 0 && !printCheck && (
+          <Card className="!border-flame bg-flame-tint p-4">
+            <p className="font-display text-base font-extrabold text-flame-dark">
+              🖨️ {unconfirmedInBatch} invoice{unconfirmedInBatch === 1 ? " was" : "s were"} sent to the printer but never marked printed
+            </p>
+            <p className="mt-1 text-sm font-semibold text-ink">
+              Check before printing {unconfirmedInBatch === 1 ? "it" : "them"} again. Print history lets you mark the whole batch at once.
+            </p>
+            <Button tone="ghost" onClick={() => setFilterMode("history")} className="mt-3 !px-3 !py-2 !text-sm">
+              🕘 Open Print history
+            </Button>
           </Card>
         )}
 
@@ -698,21 +750,45 @@ export default function InvoicesPage() {
             </p>
             {listGroups.map((group) => (
             <div key={group.key} className="mt-3 first-of-type:mt-0">
-            {group.printedAt && (
+            {group.at && (
               <div className="mb-2 flex flex-wrap items-center gap-2 border-t-2 border-cardline pt-3">
                 <p className="font-display text-sm font-extrabold text-ink">
-                  🖨️ Printed {printedLabel(group.printedAt)}
+                  🖨️ {group.unconfirmed ? "Sent to printer" : "Printed"} {printedLabel(group.at)}
                   <span className="ml-1 font-bold text-ink-soft">
                     · {group.orders.length} invoice{group.orders.length === 1 ? "" : "s"}
                   </span>
+                  {group.unconfirmed && <span className="ml-1 text-flame-dark">· not marked printed</span>}
                 </p>
-                <Button
-                  tone="ghost"
-                  className="!px-3 !py-1.5 !text-xs sm:ml-auto"
-                  onClick={() => selectOnly(group.orders.map((o) => o.id))}
-                >
-                  Select this batch
-                </Button>
+                <div className="flex flex-wrap gap-2 sm:ml-auto">
+                  {group.unconfirmed && (
+                    <>
+                      <Button
+                        tone="frog"
+                        className="!px-3 !py-1.5 !text-xs"
+                        disabled={marking}
+                        onClick={() => void markPrinted(unconfirmedBatch(group.at), true)}
+                      >
+                        ✓ Mark printed
+                      </Button>
+                      <Button
+                        tone="ghost"
+                        className="!px-3 !py-1.5 !text-xs"
+                        disabled={marking}
+                        onClick={() => void markPrinted(unconfirmedBatch(group.at), false)}
+                        title="Nothing came out? Remove it from the history; the invoices stay in “Not printed yet”."
+                      >
+                        Didn’t print
+                      </Button>
+                    </>
+                  )}
+                  <Button
+                    tone="ghost"
+                    className="!px-3 !py-1.5 !text-xs"
+                    onClick={() => selectOnly(group.orders.map((o) => o.id))}
+                  >
+                    Select this batch
+                  </Button>
+                </div>
               </div>
             )}
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -759,6 +835,11 @@ export default function InvoicesPage() {
                       {o.invoice_printed_at && (
                         <span className="mt-1 block text-xs font-extrabold text-frog-dark">
                           ✅ Printed {printedLabel(o.invoice_printed_at)}
+                        </span>
+                      )}
+                      {isUnconfirmed(o) && (
+                        <span className="mt-1 block text-xs font-extrabold text-flame-dark">
+                          🖨️ Sent to printer {printedLabel(o.invoice_sent_at!)} · not marked printed
                         </span>
                       )}
                       {dups && (
@@ -873,6 +954,7 @@ export default function InvoicesPage() {
             </p>
             <p className="mt-1 text-sm font-semibold text-ink-soft">
               Yes moves them out of “Not printed yet”, so tomorrow you only see the rest.
+              Not sure? You can mark this batch later in Print history.
             </p>
             <div className="mt-3 grid grid-cols-2 gap-2">
               <Button tone="ghost" disabled={marking} onClick={() => setPrintCheck(null)}>

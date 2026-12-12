@@ -62,6 +62,9 @@ export interface Order {
   cancel_reason?: string | null;
   // When the operator confirmed the invoice was printed; null = not yet.
   invoice_printed_at?: string | null;
+  // When the invoice last went to the print dialog. Set without a
+  // printed stamp = the operator never confirmed that it came out.
+  invoice_sent_at?: string | null;
   created_at: string;
 }
 

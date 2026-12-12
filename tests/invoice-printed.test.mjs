@@ -81,3 +81,33 @@ test("print history lists printed invoices, latest print run first", async () =>
   const after = (await db.listInvoiceBatch({ from: null, to: null, printed: true, windowHours: 72 })).orders;
   assert.ok(!after.some((o) => o.id === ids[0]), "undone prints leave the history");
 });
+
+test("a batch sent to the printer waits in history until it is marked printed", async () => {
+  const ids = [];
+  for (let i = 21; i <= 23; i++) {
+    const o = await db.createOrder(order(i));
+    await db.bookOrderOnce(o.id, async () => ({ courier_name: "Mock", tracking_id: `PS-${o.id}`, pdf_label_url: null }));
+    ids.push(o.id);
+  }
+  const list = async (mode) =>
+    (await db.listInvoiceBatch({ from: null, to: null, windowHours: 72, ...mode })).orders.filter((o) => ids.includes(o.id));
+
+  const sent = await db.markInvoicesSent(ids);
+  assert.ok(sent.every((s) => s.invoice_sent_at && !s.invoice_printed_at), "sending is not a confirmation");
+  assert.equal((await list({ printed: true })).length, 3, "the unconfirmed batch is in the history");
+  assert.equal((await list({ unprinted: true })).length, 3, "and still counts as not printed");
+
+  // Confirming later keeps the time it really printed, as one run.
+  await new Promise((r) => setTimeout(r, 5));
+  await db.markInvoicesPrinted(ids.slice(0, 2), true);
+  const history = await list({ printed: true });
+  for (const id of ids.slice(0, 2)) {
+    assert.equal(history.find((o) => o.id === id).invoice_printed_at, sent[0].invoice_sent_at);
+  }
+  assert.deepEqual((await list({ unprinted: true })).map((o) => o.id), [ids[2]]);
+
+  // "Didn't print" takes it out of the history but keeps it waiting.
+  await db.markInvoicesPrinted([ids[2]], false);
+  assert.ok(!(await list({ printed: true })).some((o) => o.id === ids[2]));
+  assert.deepEqual((await list({ unprinted: true })).map((o) => o.id), [ids[2]]);
+});

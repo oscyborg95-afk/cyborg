@@ -10,7 +10,8 @@ import { DUP_WINDOW_HOURS } from "@/lib/risk";
 // `from` / `to` are ISO instants (the browser sends its own local midnights, so
 // "a day" matches the operator's calendar). Omit both for the latest batch.
 // `?unprinted=1` instead returns every booked order not printed yet, any day;
-// `?printed=1` the print history — already-printed invoices, latest print first.
+// `?printed=1` the print history — printed invoices plus batches sent to the
+// printer but never confirmed, latest print first.
 export async function GET(req: NextRequest) {
   const from = req.nextUrl.searchParams.get("from");
   const to = req.nextUrl.searchParams.get("to");

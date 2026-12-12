@@ -267,6 +267,9 @@ async function ensureOrderSafetySchema(db: Queryable): Promise<void> {
   // When the operator confirmed this order's invoice came out of the printer,
   // so the next batch is "everything not printed yet" instead of a date hunt.
   await db.query("alter table orders add column if not exists invoice_printed_at timestamptz");
+  // When it last went to the print dialog, so a batch nobody confirmed still
+  // shows up in print history instead of being forgotten.
+  await db.query("alter table orders add column if not exists invoice_sent_at timestamptz");
   await db.query(
     "create index if not exists idx_orders_unprinted on orders(created_at) where invoice_printed_at is null and order_status = 'booked'"
   );
@@ -863,7 +866,7 @@ export async function cancelOrder(id: string, reason: string): Promise<Order> {
 const INVOICE_ORDER_COLUMNS = `o.id, o.sales_account_id, o.order_no, o.customer_name, o.phone_number, o.phone_2,
   o.parsed_address, o.city, o.district, o.product_id, o.item_name, o.items, o.product_price,
   o.shipping_fee, o.discount, o.total_cod, o.payment_method, o.order_status,
-  o.cancelled_at, o.cancel_reason, o.invoice_printed_at, o.created_at`;
+  o.cancelled_at, o.cancel_reason, o.invoice_printed_at, o.invoice_sent_at, o.created_at`;
 
 // Just enough of a neighbouring order to judge "is this a duplicate?".
 export type DuplicateContextOrder = Pick<
@@ -886,7 +889,8 @@ export async function listInvoiceBatch(input: {
   windowHours: number;
   limit?: number;
   unprinted?: boolean;
-  /** Print history: invoices already printed, latest print first, any day. */
+  /** Print history: invoices already printed, plus batches sent to the printer
+   *  but never confirmed, latest print first, any day. */
   printed?: boolean;
 }): Promise<{ orders: Order[]; manifests: ShippingManifest[]; related: DuplicateContextOrder[] }> {
   const limit = input.limit ?? 300;
@@ -904,8 +908,8 @@ export async function listInvoiceBatch(input: {
         where o.archived_at is null
           ${ranged ? "and o.created_at >= $1 and o.created_at < $2" : ""}
           ${input.unprinted ? "and o.order_status = 'booked' and o.invoice_printed_at is null" : ""}
-          ${input.printed ? "and o.invoice_printed_at is not null" : ""}
-        order by ${input.printed ? "o.invoice_printed_at desc, o.created_at" : "o.created_at"} desc
+          ${input.printed ? "and (o.invoice_printed_at is not null or (o.invoice_sent_at is not null and o.order_status = 'booked'))" : ""}
+        order by ${input.printed ? "coalesce(o.invoice_printed_at, o.invoice_sent_at) desc, o.created_at" : "o.created_at"} desc
         limit ${ranged ? "$3" : "$1"}`,
       ranged ? [input.from, input.to, limit] : [limit]
     );
@@ -933,14 +937,15 @@ export async function listInvoiceBatch(input: {
       .filter((o) => shipped.has(o.id))
       .filter((o) =>
         input.printed
-          ? Boolean(o.invoice_printed_at)
+          ? Boolean(o.invoice_printed_at || (o.invoice_sent_at && o.order_status === "booked"))
           : input.unprinted
             ? o.order_status === "booked" && !o.invoice_printed_at
             : new Date(o.created_at).getTime() >= fromT && new Date(o.created_at).getTime() < toT
       )
       .sort((a, b) =>
         input.printed
-          ? (b.invoice_printed_at ?? "").localeCompare(a.invoice_printed_at ?? "") || b.created_at.localeCompare(a.created_at)
+          ? (b.invoice_printed_at ?? b.invoice_sent_at ?? "").localeCompare(a.invoice_printed_at ?? a.invoice_sent_at ?? "") ||
+            b.created_at.localeCompare(a.created_at)
           : b.created_at.localeCompare(a.created_at)
       )
       .slice(0, limit);
@@ -988,30 +993,66 @@ export async function listInvoiceBatch(input: {
   return { orders, manifests, related };
 }
 
+export type InvoicePrintStamps = { id: string; invoice_printed_at: string | null; invoice_sent_at: string | null };
+
 // Record (or undo) that these orders' invoices came out of the printer.
-// Returns the new stamp per order so the page can update without a re-read.
-export async function markInvoicesPrinted(
-  ids: string[],
-  printed: boolean
-): Promise<Array<{ id: string; invoice_printed_at: string | null }>> {
+// A batch confirmed later keeps the time it was really sent to the printer;
+// undoing clears both stamps, so the order leaves the print history.
+// Returns the new stamps per order so the page can update without a re-read.
+export async function markInvoicesPrinted(ids: string[], printed: boolean): Promise<InvoicePrintStamps[]> {
   if (ids.length === 0) return [];
   if (pool) {
     await ensureOrderNoSchema(pool);
     const { rows } = await pool.query(
-      `update orders set invoice_printed_at = case when $2::boolean then now() else null end
+      `update orders
+          set invoice_printed_at = case when $2::boolean then coalesce(invoice_sent_at, now()) else null end,
+              invoice_sent_at = case when $2::boolean then invoice_sent_at else null end
         where id = any($1::uuid[])
-        returning id, invoice_printed_at`,
+        returning id, invoice_printed_at, invoice_sent_at`,
       [ids, printed]
     );
-    return rows as Array<{ id: string; invoice_printed_at: string | null }>;
+    return rows as InvoicePrintStamps[];
   }
-  const stamp = printed ? new Date().toISOString() : null;
-  const out: Array<{ id: string; invoice_printed_at: string | null }> = [];
+  const now = new Date().toISOString();
+  return stampMemInvoices(ids, (order) => ({
+    invoice_printed_at: printed ? order.invoice_sent_at ?? now : null,
+    invoice_sent_at: printed ? order.invoice_sent_at ?? null : null,
+  }));
+}
+
+// Record that a batch went to the print dialog. The browser can't say whether
+// paper came out, so this never marks anything printed — it only keeps the
+// batch in print history until the operator confirms it.
+export async function markInvoicesSent(ids: string[]): Promise<InvoicePrintStamps[]> {
+  if (ids.length === 0) return [];
+  if (pool) {
+    await ensureOrderNoSchema(pool);
+    const { rows } = await pool.query(
+      `update orders set invoice_sent_at = now()
+        where id = any($1::uuid[])
+        returning id, invoice_printed_at, invoice_sent_at`,
+      [ids]
+    );
+    return rows as InvoicePrintStamps[];
+  }
+  const now = new Date().toISOString();
+  return stampMemInvoices(ids, (order) => ({
+    invoice_printed_at: order.invoice_printed_at ?? null,
+    invoice_sent_at: now,
+  }));
+}
+
+function stampMemInvoices(
+  ids: string[],
+  stamps: (order: Order) => Omit<InvoicePrintStamps, "id">
+): InvoicePrintStamps[] {
+  const out: InvoicePrintStamps[] = [];
   for (const id of ids) {
     const order = memOrders.get(id);
     if (!order) continue;
-    memOrders.set(id, { ...order, invoice_printed_at: stamp });
-    out.push({ id, invoice_printed_at: stamp });
+    const next = stamps(order);
+    memOrders.set(id, { ...order, ...next });
+    out.push({ id, ...next });
   }
   return out;
 }
