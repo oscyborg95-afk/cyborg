@@ -45,6 +45,9 @@ create table if not exists orders (
   -- cod | bank_transfer | replacement. Prepaid methods ship at total_cod 0 but
   -- a bank transfer still earned full revenue; a replacement earned nothing.
   payment_method varchar not null default 'cod',
+  -- Bank transfers: did the money arrive? paid | unpaid | null = not checked yet.
+  bank_payment_status varchar,
+  bank_checked_at timestamptz,
   -- The order whose packing mistake this replacement parcel is fixing.
   replaces_order_id uuid references orders(id) on delete set null,
   order_status   varchar not null default 'pending', -- pending → booked → delivered | returned; booked/pending → cancelled
@@ -426,6 +429,9 @@ alter table orders add column if not exists city varchar not null default '';
 alter table orders add column if not exists item_name varchar not null default '';
 alter table orders add column if not exists discount numeric not null default 0;
 alter table orders add column if not exists payment_method varchar not null default 'cod';
+alter table orders add column if not exists bank_payment_status varchar; -- paid | unpaid | null = not checked
+alter table orders add column if not exists bank_checked_at timestamptz;
+create index if not exists idx_orders_bank_transfer on orders(created_at desc) where payment_method = 'bank_transfer';
 alter table orders add column if not exists replaces_order_id uuid references orders(id) on delete set null;
 create index if not exists idx_orders_replaces on orders(replaces_order_id) where replaces_order_id is not null;
 alter table orders add column if not exists product_id uuid references products(id) on delete set null;

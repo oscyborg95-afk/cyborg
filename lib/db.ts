@@ -4,6 +4,7 @@ import { randomUUID } from "crypto";
 import type {
   AdSpend,
   AlertKind,
+  BankPaymentStatus,
   BusinessSettings,
   ChatState,
   ChatStateValue,
@@ -248,6 +249,12 @@ async function ensureOrderSafetySchema(db: Queryable): Promise<void> {
   // workaround; legacy rows default to cod, which is what they always were.
   await db.query(
     "alter table orders add column if not exists payment_method varchar not null default 'cod'"
+  );
+  // Whether a bank transfer's money arrived: paid | unpaid | null = not checked.
+  await db.query("alter table orders add column if not exists bank_payment_status varchar");
+  await db.query("alter table orders add column if not exists bank_checked_at timestamptz");
+  await db.query(
+    "create index if not exists idx_orders_bank_transfer on orders(created_at desc) where payment_method = 'bank_transfer'"
   );
   await db.query(
     "alter table orders add column if not exists replaces_order_id uuid references orders(id) on delete set null"
@@ -527,7 +534,7 @@ export async function listOrders(includeArchived = false): Promise<Order[]> {
 // often the widest column) and idempotency_key are never read back by a page.
 const ORDER_SCREEN_COLUMNS = `id, sales_account_id, order_no, customer_name, phone_number, phone_2,
   parsed_address, city, city_id, district, product_id, item_name, items, product_price, shipping_fee,
-  discount, total_cod, payment_method, replaces_order_id, order_status, remitted_at, remittance_id,
+  discount, total_cod, payment_method, bank_payment_status, replaces_order_id, order_status, remitted_at, remittance_id,
   archived_at, cancelled_at, cancel_reason, created_at, '' as raw_address`;
 
 // The Orders screen: the newest `limit` orders for browsing history, plus
@@ -607,7 +614,7 @@ export async function listAllOrdersForMetrics(): Promise<Order[]> {
     const { rows } = await pool.query(
       `select id, sales_account_id, order_no, customer_name, phone_number, phone_2, city, city_id,
               district, product_id, item_name, items, product_price, shipping_fee, discount,
-              total_cod, payment_method, replaces_order_id, order_status, remitted_at,
+              total_cod, payment_method, bank_payment_status, replaces_order_id, order_status, remitted_at,
               remittance_id, archived_at, created_at, '' as raw_address, '' as parsed_address
          from orders order by created_at desc`
     );
@@ -861,11 +868,82 @@ export async function cancelOrder(id: string, reason: string): Promise<Order> {
   return withMemOrderLock(id, () => run(null));
 }
 
+export type BankTransferOrder = Pick<
+  Order,
+  | "id" | "order_no" | "customer_name" | "phone_number" | "phone_2" | "item_name" | "items"
+  | "product_price" | "shipping_fee" | "discount" | "order_status" | "payment_method"
+  | "bank_payment_status" | "bank_checked_at" | "created_at"
+> & { tracking_id: string | null };
+
+// Every bank-transfer order still to settle (not checked, or marked not paid),
+// plus the latest `paidLimit` that are paid, newest first. A cancelled order
+// only matters here when the customer had already paid for it.
+export async function listBankTransferOrders(paidLimit = 300): Promise<BankTransferOrder[]> {
+  if (pool) {
+    await ensureOrderNoSchema(pool);
+    const { rows } = await pool.query(
+      `with bank as (
+         select o.id, o.order_no, o.customer_name, o.phone_number, o.phone_2, o.item_name, o.items,
+                o.product_price, o.shipping_fee, o.discount, o.order_status, o.payment_method,
+                o.bank_payment_status, o.bank_checked_at, o.created_at, m.tracking_id,
+                row_number() over (
+                  partition by o.bank_payment_status = 'paid' order by o.created_at desc
+                ) as n
+           from orders o
+           left join shipping_manifests m on m.order_id = o.id
+          where o.payment_method = 'bank_transfer' and o.archived_at is null
+            and (o.order_status <> 'cancelled' or o.bank_payment_status = 'paid')
+       )
+       select id, order_no, customer_name, phone_number, phone_2, item_name, items, product_price,
+              shipping_fee, discount, order_status, payment_method, bank_payment_status,
+              bank_checked_at, created_at, tracking_id
+         from bank
+        where bank_payment_status is distinct from 'paid' or n <= $1
+        order by created_at desc`,
+      [paidLimit]
+    );
+    return rows as BankTransferOrder[];
+  }
+  const waybills = new Map([...memManifests.values()].map((m) => [m.order_id, m.tracking_id]));
+  let paid = 0;
+  return [...memOrders.values()]
+    .filter((o) => o.payment_method === "bank_transfer" && !o.archived_at)
+    .filter((o) => o.order_status !== "cancelled" || o.bank_payment_status === "paid")
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))
+    .filter((o) => o.bank_payment_status !== "paid" || ++paid <= paidLimit)
+    .map((o) => ({ ...o, tracking_id: waybills.get(o.id) ?? null }));
+}
+
+// Record whether a bank transfer arrived (null = back to "not checked").
+// Returns null when the order does not exist or is not a bank transfer.
+export async function setBankPaymentStatus(
+  id: string,
+  status: BankPaymentStatus | null
+): Promise<Pick<Order, "id" | "bank_payment_status" | "bank_checked_at"> | null> {
+  if (pool) {
+    await ensureOrderNoSchema(pool);
+    const { rows } = await pool.query(
+      `update orders
+          set bank_payment_status = $2::varchar,
+              bank_checked_at = case when $2::varchar is null then null else now() end
+        where id = $1 and payment_method = 'bank_transfer'
+        returning id, bank_payment_status, bank_checked_at`,
+      [id, status]
+    );
+    return (rows[0] as Pick<Order, "id" | "bank_payment_status" | "bank_checked_at">) ?? null;
+  }
+  const order = memOrders.get(id);
+  if (!order || order.payment_method !== "bank_transfer") return null;
+  const stamp = { bank_payment_status: status, bank_checked_at: status ? new Date().toISOString() : null };
+  memOrders.set(id, { ...order, ...stamp });
+  return { id, ...stamp };
+}
+
 // Columns the invoice printer actually renders — no raw address, no
 // idempotency key, no timeline/alerts/attempt feeds.
 const INVOICE_ORDER_COLUMNS = `o.id, o.sales_account_id, o.order_no, o.customer_name, o.phone_number, o.phone_2,
   o.parsed_address, o.city, o.district, o.product_id, o.item_name, o.items, o.product_price,
-  o.shipping_fee, o.discount, o.total_cod, o.payment_method, o.order_status,
+  o.shipping_fee, o.discount, o.total_cod, o.payment_method, o.bank_payment_status, o.order_status,
   o.cancelled_at, o.cancel_reason, o.invoice_printed_at, o.invoice_sent_at, o.created_at`;
 
 // Just enough of a neighbouring order to judge "is this a duplicate?".

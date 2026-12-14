@@ -9,8 +9,10 @@
 // few neighbouring orders needed to spot duplicates), so changing the date is a
 // small query instead of the whole Orders feed.
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { BusinessSettings, Order, ShippingManifest } from "@/lib/types";
+import { splitIntoStacks, unitCount, type InvoiceStack } from "@/lib/invoice-stacks";
+import { BANK_PAYMENT_META, bankPaymentOf } from "@/lib/payments";
 import { findDuplicates, type DuplicateCandidate, type DuplicateMatch } from "@/lib/risk";
 import { Barcode } from "../components/barcode";
 import { CancelOrderDialog } from "../components/cancel-order-dialog";
@@ -83,13 +85,6 @@ const printedLabel = (iso: string) =>
 
 // Went to the printer, but nobody said whether the paper came out.
 const isUnconfirmed = (o: Order) => Boolean(o.invoice_sent_at && !o.invoice_printed_at);
-
-// Units on one invoice: every line's qty added up; a legacy single-item order
-// (no line items) is one unit. More than one means more to pick and pack.
-function unitCount(o: Order): number {
-  if (!o.items || o.items.length === 0) return 1;
-  return o.items.reduce((sum, item) => sum + (Number(item.qty) || 0), 0);
-}
 
 function chunk<T>(arr: T[], size: number): T[][] {
   const out: T[][] = [];
@@ -293,23 +288,56 @@ export default function InvoicesPage() {
       : listOnly === "multi"
         ? eligible.filter((o) => multiUnit.has(o.id))
         : eligible;
-  // Print history groups by print run: the whole batch is stamped with the same
-  // instant, so equal stamps = one stack of paper.
+  // The list mirrors the paper: one group per stack. Print history groups by
+  // print run instead: the whole batch is stamped with the same instant, so
+  // equal stamps = one batch of paper.
   const listGroups = useMemo(() => {
-    if (filterMode !== "history") return [{ key: "all", at: null as string | null, unconfirmed: false, orders: listed }];
-    const groups: Array<{ key: string; at: string | null; unconfirmed: boolean; orders: Order[] }> = [];
+    type ListGroup = { key: string; at: string | null; unconfirmed: boolean; title: string | null; orders: Order[] };
+    if (filterMode !== "history") {
+      return splitIntoStacks(listed).map(
+        (stack): ListGroup => ({
+          key: stack.key,
+          at: null,
+          unconfirmed: false,
+          title: `${stack.emoji} ${stack.label}`,
+          orders: stack.orders,
+        })
+      );
+    }
+    const groups: ListGroup[] = [];
     for (const o of listed) {
       const unconfirmed = isUnconfirmed(o);
       const at = o.invoice_printed_at ?? o.invoice_sent_at ?? null;
       const key = `${unconfirmed ? "sent" : "printed"}:${at}`;
       const last = groups[groups.length - 1];
       if (last && last.key === key) last.orders.push(o);
-      else groups.push({ key, at, unconfirmed, orders: [o] });
+      else groups.push({ key, at, unconfirmed, title: null, orders: [o] });
     }
     return groups;
   }, [filterMode, listed]);
   const selected = useMemo(() => eligible.filter((o) => !excluded.has(o.id)), [eligible, excluded]);
-  const sheets = useMemo(() => chunk(selected, layout.perSheet), [selected, layout.perSheet]);
+  // Every stack starts on a fresh sheet, so zero parcels, multi-quantity
+  // parcels and the rest never share a page.
+  const stacks = useMemo(() => splitIntoStacks(eligible), [eligible]);
+  const sheets = useMemo(
+    () =>
+      splitIntoStacks(selected).flatMap((stack) =>
+        chunk(stack.orders, layout.perSheet).map((orders, i, all) => ({
+          orders,
+          // On-screen heading above the first sheet of each stack.
+          heading:
+            i === 0
+              ? `${stack.emoji} ${stack.label} · ${stack.orders.length} · ${all.length} ${layout.unit}${all.length === 1 ? "" : "s"}`
+              : null,
+        }))
+      ),
+    [selected, layout.perSheet, layout.unit]
+  );
+  // The one stack currently ticked on its own, if any.
+  const onlyStack: InvoiceStack | null = useMemo(() => {
+    const ticked = splitIntoStacks(selected);
+    return ticked.length === 1 && stacks.length > 1 ? ticked[0].key : null;
+  }, [selected, stacks]);
   const sheetWord = (n: number) => `${layout.unit}${n === 1 ? "" : "s"}`;
 
   const excludeLaterDuplicates = () =>
@@ -327,6 +355,16 @@ export default function InvoicesPage() {
   const selectOnly = (ids: string[]) => {
     const keep = new Set(ids);
     setExcluded(new Set(eligible.filter((o) => !keep.has(o.id)).map((o) => o.id)));
+  };
+
+  // What is ticked when a batch opens: everything that never went to the printer.
+  const isFresh = (o: Order) => !o.invoice_printed_at && !o.invoice_sent_at;
+
+  // Tick one stack (or the whole batch) to print. Invoices that already went to the printer
+  // stay unticked, unless there is nothing else left.
+  const selectStack = (stack: { orders: Order[] }) => {
+    const fresh = stack.orders.filter(isFresh);
+    selectOnly((fresh.length ? fresh : stack.orders).map((o) => o.id));
   };
 
   const toggle = (id: string) =>
@@ -738,6 +776,36 @@ export default function InvoicesPage() {
           </Card>
         )}
 
+        {filterMode !== "history" && stacks.length > 1 && (
+          <Card className="p-4">
+            <p className="font-display text-base font-extrabold text-ink">🗂️ Print one kind at a time</p>
+            <p className="mt-1 text-sm font-semibold text-ink-soft">
+              Each kind starts on its own {layout.unit}, even when you print everything together.
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button
+                tone={onlyStack === null && selected.length > 0 ? "frog" : "ghost"}
+                aria-pressed={onlyStack === null && selected.length > 0}
+                onClick={() => selectStack({ orders: eligible })}
+                className="!px-3 !py-2 !text-sm"
+              >
+                Everything
+              </Button>
+              {stacks.map((stack) => (
+                <Button
+                  key={stack.key}
+                  tone={onlyStack === stack.key ? "frog" : "ghost"}
+                  aria-pressed={onlyStack === stack.key}
+                  onClick={() => selectStack(stack)}
+                  className="!px-3 !py-2 !text-sm"
+                >
+                  {stack.emoji} {stack.short} · {stack.orders.length}
+                </Button>
+              ))}
+            </div>
+          </Card>
+        )}
+
         {eligible.length > 0 && (
           <Card className="p-4">
             <p className="mb-2 font-display text-xs font-extrabold uppercase tracking-wide text-ink-soft">
@@ -750,6 +818,14 @@ export default function InvoicesPage() {
             </p>
             {listGroups.map((group) => (
             <div key={group.key} className="mt-3 first-of-type:mt-0">
+            {group.title && (
+              <h2 className="mb-2 border-t-2 border-cardline pt-3 font-display text-sm font-extrabold text-ink">
+                {group.title}
+                <span className="ml-1 font-bold text-ink-soft">
+                  · {group.orders.length} invoice{group.orders.length === 1 ? "" : "s"}
+                </span>
+              </h2>
+            )}
             {group.at && (
               <div className="mb-2 flex flex-wrap items-center gap-2 border-t-2 border-cardline pt-3">
                 <p className="font-display text-sm font-extrabold text-ink">
@@ -796,6 +872,7 @@ export default function InvoicesPage() {
                 const dups = duplicates.get(o.id);
                 const manifest = manifestByOrder.get(o.id);
                 const units = multiUnit.get(o.id);
+                const bank = bankPaymentOf(o);
                 return (
                   <div
                     key={o.id}
@@ -832,6 +909,11 @@ export default function InvoicesPage() {
                       <span className="block break-words text-sm text-ink-soft">
                         {o.district} · {rs(o.total_cod)} · {manifest?.tracking_id}
                       </span>
+                      {bank && (
+                        <span className={`mt-1 block text-xs font-extrabold ${bank === "unpaid" ? "text-flame-dark" : "text-ink-soft"}`}>
+                          🏦 Bank transfer · {BANK_PAYMENT_META[bank].label}
+                        </span>
+                      )}
                       {o.invoice_printed_at && (
                         <span className="mt-1 block text-xs font-extrabold text-frog-dark">
                           ✅ Printed {printedLabel(o.invoice_printed_at)}
@@ -913,8 +995,13 @@ export default function InvoicesPage() {
         <div className="min-h-0 w-full flex-1 overflow-auto px-4 py-4 sm:contents print:contents">
           {settings &&
             sheets.map((sheet, i) => (
+              <Fragment key={i}>
+              {sheet.heading && (
+                <p className="print-hide mx-auto mb-2 w-full max-w-[210mm] font-display text-sm font-extrabold text-ink sm:mb-0">
+                  {sheet.heading}
+                </p>
+              )}
               <div
-                key={i}
                 data-layout={layoutKey}
                 className={`invoice-sheet mx-auto sm:[zoom:1] print:[zoom:1] ${
                   layoutKey === "label6x4"
@@ -922,7 +1009,7 @@ export default function InvoicesPage() {
                     : "[zoom:.35] min-[350px]:[zoom:.4] min-[390px]:[zoom:.44] min-[430px]:[zoom:.48]"
                 }`}
               >
-              {sheet.map((order) => (
+              {sheet.orders.map((order) => (
                 <InvoiceCell
                   key={order.id}
                   layoutKey={layoutKey}
@@ -934,10 +1021,11 @@ export default function InvoicesPage() {
                 />
               ))}
               {/* pad the last sheet so the grid keeps its shape */}
-              {Array.from({ length: layout.perSheet - sheet.length }).map((_, j) => (
+              {Array.from({ length: layout.perSheet - sheet.orders.length }).map((_, j) => (
                 <div key={`pad-${j}`} className="invoice-cell invoice-cell-empty" />
               ))}
               </div>
+              </Fragment>
             ))}
         </div>
       </div>

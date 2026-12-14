@@ -7,7 +7,9 @@ import { makeTemplates } from "@/lib/templates";
 import { itemsSubtotal } from "@/lib/items";
 import {
   PAYMENT_METHODS,
+  BANK_PAYMENT_META,
   PAYMENT_METHOD_META,
+  bankPaymentOf,
   isPrepaid,
   owesRefund,
   orderValue,
@@ -959,7 +961,7 @@ export default function OrdersPage() {
               {formPrepaid && (
                 <span className="text-[11px] font-bold text-ink-soft">
                   Order value Rs. {orderTotal}{" "}
-                  {form.payment_method === "bank_transfer" ? "(already paid)" : "(our cost)"}
+                  {form.payment_method === "bank_transfer" ? "(by bank transfer)" : "(our cost)"}
                 </span>
               )}
             </div>
@@ -1307,6 +1309,7 @@ export default function OrdersPage() {
                         <p className="text-[11px] font-extrabold text-ink-soft">
                           {PAYMENT_METHOD_META[paymentMethodOf(order)].emoji}{" "}
                           {PAYMENT_METHOD_META[paymentMethodOf(order)].short}
+                          {bankPaymentOf(order) && ` · ${BANK_PAYMENT_META[bankPaymentOf(order)!].label}`}
                         </p>
                       )}
                       <p className="text-xs font-bold text-ink-soft">
@@ -1510,8 +1513,8 @@ export default function OrdersPage() {
                           {isPrepaid(order) && (
                             <div className="mt-0.5 font-display text-[10px] font-extrabold text-ink-soft">
                               {PAYMENT_METHOD_META[paymentMethodOf(order)].emoji}{" "}
-                              {paymentMethodOf(order) === "bank_transfer"
-                                ? "paid by transfer"
+                              {bankPaymentOf(order)
+                                ? `transfer · ${BANK_PAYMENT_META[bankPaymentOf(order)!].label.toLowerCase()}`
                                 : "replacement — no revenue"}
                             </div>
                           )}

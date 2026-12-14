@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createOrder, getOrder } from "@/lib/db";
+import { createOrder, getOrder, setBankPaymentStatus } from "@/lib/db";
 import { paymentMethodOf } from "@/lib/payments";
 
 // Second-attempt flow for returned parcels: clone the order as a fresh pending
@@ -41,6 +41,11 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
       payment_method: paymentMethodOf(order),
       replaces_order_id: order.replaces_order_id ?? null,
     });
+    // … and whatever was already found out about that transfer still holds.
+    if (order.bank_payment_status) {
+      const stamp = await setBankPaymentStatus(clone.id, order.bank_payment_status);
+      if (stamp) Object.assign(clone, stamp);
+    }
     return NextResponse.json({ order: clone }, { status: 201 });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Re-book failed";

@@ -87,12 +87,14 @@ test("a returned bank transfer owes a refund; a returned COD parcel does not", (
   );
 });
 
-test("prepaid parcels get the already-paid message, never a Rs. 0 demand", () => {
+test("prepaid parcels are told the courier collects nothing, never a Rs. 0 demand", () => {
   const t = makeTemplates({}, "Daily Cart");
 
   const prepaid = t.shippedConfirmation(0, "TRK-1", true);
   assert.doesNotMatch(prepaid, /0/);
   assert.match(prepaid, /TRK-1/);
+  // Transfers often ship before the money arrives, so it must not claim it did.
+  assert.doesNotMatch(prepaid, /ලැබී ඇත/);
 
   assert.match(t.shippedConfirmation(2900, "TRK-1", false), /2900/);
 });

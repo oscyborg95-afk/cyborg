@@ -1322,9 +1322,9 @@ function CashFlowCard({ cash }: { cash: CashFlow }) {
           </div>
           <p className="mt-0.5 font-display text-[11px] font-bold text-ink-soft">
             {cash.prepaidThisMonthCount} order
-            {cash.prepaidThisMonthCount === 1 ? "" : "s"} this month came straight to your bank — no
-            courier remittance will ever bring this in. Check it against your statement and add it
-            to Collected in Settings.
+            {cash.prepaidThisMonthCount === 1 ? "" : "s"} this month paid to your bank, not through the
+            courier. Orders you marked not paid are left out; ones you haven&apos;t checked yet are
+            counted. <a href="/bank-transfers" className="text-sky-dark underline">Check who paid</a>
           </p>
         </div>
       )}

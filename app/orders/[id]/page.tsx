@@ -10,7 +10,7 @@ import {
   findCourierBranch,
   phoneHref,
 } from "@/lib/courier-branches";
-import { PAYMENT_METHOD_META, orderValue, paymentMethodOf } from "@/lib/payments";
+import { BANK_PAYMENT_META, PAYMENT_METHOD_META, bankPaymentOf, orderValue, paymentMethodOf } from "@/lib/payments";
 import { phoneKey } from "@/lib/risk";
 import { Froggy } from "../../components/froggy";
 import { HistoryCard, type HistoryOrder } from "../../components/customer-history";
@@ -180,6 +180,7 @@ export default function OrderViewPage() {
     ? order.items
     : [{ product_id: order.product_id, name: order.item_name || "Item", qty: 1, price: Number(order.product_price) }];
   const payment = PAYMENT_METHOD_META[paymentMethodOf(order)];
+  const bankCheck = bankPaymentOf(order);
   const custKey = phoneKey(order.phone_number);
   const latestAttempt = [...attempts].sort((a, b) => b.attempt_no - a.attempt_no)[0];
 
@@ -307,6 +308,16 @@ export default function OrderViewPage() {
                 <dt>Courier collects</dt><dd>Rs. {Number(order.total_cod).toLocaleString("en-LK")}</dd>
               </div>
               <div className="flex justify-between text-ink-soft"><dt>Payment</dt><dd>{payment.emoji} {payment.label}</dd></div>
+              {bankCheck && (
+                <div className="flex justify-between text-ink-soft">
+                  <dt>Money received?</dt>
+                  <dd>
+                    <Link href="/bank-transfers" className="text-sky-dark underline">
+                      {BANK_PAYMENT_META[bankCheck].emoji} {BANK_PAYMENT_META[bankCheck].label}
+                    </Link>
+                  </dd>
+                </div>
+              )}
               {order.order_status === "delivered" && (
                 <div className="flex justify-between text-ink-soft">
                   <dt>Courier payout</dt>

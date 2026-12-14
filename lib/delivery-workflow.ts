@@ -10,7 +10,7 @@ import {
   ownerCallDueAt,
   type NormalizedDeliveryEvent,
 } from "./delivery-events.ts";
-import { orderValue, owesRefund, paymentMethodOf } from "./payments.ts";
+import { bankPaymentOf, orderValue, owesRefund } from "./payments.ts";
 import { phoneToChatId } from "./phone.ts";
 import { makeTemplates } from "./templates.ts";
 import type { BusinessSettings, Order, ShippingManifest } from "./types.ts";
@@ -100,7 +100,8 @@ function returnAlertBody(order: Order, event: NormalizedDeliveryEvent): string {
 function courierCancelAlertBody(order: Order, event: NormalizedDeliveryEvent): string {
   const value = Number(order.total_cod);
   // A prepaid order that never shipped is money we hold for nothing.
-  const prepaid = paymentMethodOf(order) === "bank_transfer" ? orderValue(order) : 0;
+  const bank = bankPaymentOf(order);
+  const prepaid = bank && bank !== "unpaid" ? orderValue(order) : 0;
   return [
     "⛔ COURIER CANCELLED THE BOOKING",
     "",

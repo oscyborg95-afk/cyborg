@@ -439,12 +439,12 @@ export default function Workspace() {
     .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
 
   const loadChats = useCallback(async () => {
-    const res = await fetch("/api/whatsapp/chats");
+    const linked = new URLSearchParams(window.location.search).get("chat");
+    // Asked for on every refresh, or an old linked chat would vanish mid-read.
+    const res = await fetch(`/api/whatsapp/chats${linked ? `?include=${encodeURIComponent(linked)}` : ""}`);
     const data = await res.json();
     if (res.ok) {
-      const requested = deepLinkHandledRef.current
-        ? null
-        : new URLSearchParams(window.location.search).get("chat");
+      const requested = deepLinkHandledRef.current ? null : linked;
       const hasRequested =
         requested && (data.chats as WaChat[]).some((chat) => chat.id === requested);
       setChats(
@@ -1869,7 +1869,7 @@ export default function Workspace() {
                     <span className="ml-1 font-bold text-ink-soft">
                       · order value Rs. {draftTotal}{" "}
                       {draft.payment_method === "bank_transfer"
-                        ? "(already paid)"
+                        ? "(by bank transfer)"
                         : "(our cost)"}
                     </span>
                   )}

@@ -1,4 +1,5 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { findChat } from "@/lib/chat-lookup";
 import {
   workerFetch,
   WorkerOfflineError,
@@ -7,9 +8,16 @@ import {
 } from "@/lib/wa";
 import type { WaChat } from "@/lib/types";
 
-export async function GET() {
+// `?include=<chatId>` adds that chat even when it is too old for the worker's
+// list (the newest 1,000), so a link to an old customer's chat still opens.
+export async function GET(req: NextRequest) {
+  const include = req.nextUrl.searchParams.get("include");
   try {
     const chats = await workerFetch<WaChat[]>("/chats");
+    if (include && !chats.some((chat) => chat.id === include)) {
+      const older = await findChat(include).catch(() => null);
+      if (older) chats.push(older);
+    }
     return NextResponse.json({ chats });
   } catch (err) {
     // An unlinked worker has no chats yet; that is a valid empty inbox, not a

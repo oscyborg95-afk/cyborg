@@ -8,7 +8,7 @@ import type {
 } from "./types";
 import { courierCostFor } from "./districts.ts";
 import { isTerminalCourierReturn } from "./courier-status.ts";
-import { orderRevenue, paymentMethodOf } from "./payments.ts";
+import { bankPaymentOf, orderRevenue, paymentMethodOf } from "./payments.ts";
 import { phoneKey } from "./risk.ts";
 
 // Level thresholds by cumulative SHIPPED orders (anything handed to a courier).
@@ -637,6 +637,7 @@ export function computeMetrics(
   for (const o of orders) {
     if (paymentMethodOf(o) !== "bank_transfer") continue;
     if (o.order_status === "pending") continue; // not shipped, not yet real
+    if (bankPaymentOf(o) === "unpaid") continue; // the money never came
     if (!inMonth(dayKey(new Date(o.created_at)))) continue;
     prepaidThisMonth += orderRevenue(o);
     prepaidThisMonthCount++;

@@ -32,7 +32,7 @@ export const TEMPLATE_META: Record<
     placeholders: ["{{business}}", "{{total}}", "{{tracking}}"],
   },
   shippedConfirmationPrepaid: {
-    label: "🏦 Shipped confirmation (already paid)",
+    label: "🏦 Shipped confirmation (nothing to pay courier)",
     hint: "Used instead of the COD version for bank transfers and replacements — says nothing is owed to the courier.",
     placeholders: ["{{business}}", "{{tracking}}"],
   },
@@ -136,7 +136,7 @@ export const DEFAULT_TEMPLATES: Record<TemplateKey, string> = {
     `🌿 *{{business}}*\n\n` +
     `ආයුබෝවන්! 🙏 ඔබගේ ඇණවුම සාර්ථකව තහවුරු කර, delivery සඳහා යොමු කර ඇත. ✅\n\n` +
     `📦 Tracking අංකය: *{{tracking}}*\n` +
-    `✅ ගෙවීම දැනටමත් ලැබී ඇත — courier ට ගෙවීමට කිසිවක් නැත.\n` +
+    `✅ Courier ට ගෙවීමට කිසිවක් නැත.\n` +
     `🚚 සාමාන්‍යයෙන් වැඩ කරන දින 1–3ක් ඇතුළත ඔබ වෙත ලැබෙනු ඇත.\n\n` +
     `ඔබගේ ඇණවුමට බොහොම ස්තූතියි! 💚 ඕනෑම ගැටලුවක් ඇත්නම් මෙම chat එකට reply කරන්න.\n\n` +
     `━━━━━━━━━━━━━━\n` +

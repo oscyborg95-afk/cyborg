@@ -559,8 +559,9 @@ body {
     box-shadow: none;
   }
   /* Break BEFORE each sheet after the first. A trailing `break-after: page` on
-     the final sheet made the browser emit one blank page at the end of the PDF. */
-  .invoice-sheet + .invoice-sheet {
+     the final sheet made the browser emit one blank page at the end of the PDF.
+     `~` not `+`: an on-screen stack heading can sit between two sheets. */
+  .invoice-sheet ~ .invoice-sheet {
     break-before: page;
   }
 }

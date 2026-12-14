@@ -7,6 +7,10 @@ export type OrderStatus = "pending" | "booked" | "delivered" | "returned" | "can
 // semantics each one implies.
 export type PaymentMethod = "cod" | "bank_transfer" | "replacement";
 
+// Did a bank transfer actually arrive? Set by the operator after checking the
+// chat or the bank app; no value = nobody has checked yet.
+export type BankPaymentStatus = "paid" | "unpaid";
+
 // One line of a multi-product order. `product_id` links back to stock when the
 // line came from a preset chip; free-typed lines carry null.
 export interface OrderItem {
@@ -43,6 +47,9 @@ export interface Order {
   total_cod: number;
   // How the customer pays. null/undefined on legacy rows = "cod".
   payment_method?: PaymentMethod | null;
+  // Bank transfers only: null/undefined = not checked yet.
+  bank_payment_status?: BankPaymentStatus | null;
+  bank_checked_at?: string | null;
   // For a replacement parcel, the order whose packing mistake caused it. Lets
   // the cost of those mistakes be measured instead of vanishing into discounts.
   replaces_order_id?: string | null;
