@@ -634,3 +634,29 @@ create table if not exists follow_up_sends (
   unique(enrollment_id, step_index)
 );
 create index if not exists idx_follow_up_sends_at on follow_up_sends(sent_at desc);
+
+-- Missed-order finder: what the last scan made of each chat without an order.
+-- Also created by lib/missed-orders.ts on first use. since_ts/read_ts/cleared_ts
+-- are WhatsApp-style epoch milliseconds.
+create table if not exists missed_order_checks (
+  customer_key varchar(80) primary key,
+  chat_id varchar(80) not null,
+  chat_ids jsonb not null default '[]'::jsonb,
+  phone_key varchar(9) not null default '',
+  phone_keys jsonb not null default '[]'::jsonb,
+  name varchar not null default '',
+  verdict varchar(20) not null,
+  reason text not null default '',
+  quote text not null default '',
+  sent_phone boolean not null default false,
+  ordered_before boolean not null default false,
+  since_ts bigint not null default 0,
+  last_inbound_ts bigint not null default 0,
+  read_ts bigint not null default 0,
+  cleared_ts bigint not null default 0,
+  updated_at timestamptz not null default now()
+);
+create table if not exists missed_order_scans (
+  id int primary key default 1,
+  finished_at timestamptz not null default now()
+);

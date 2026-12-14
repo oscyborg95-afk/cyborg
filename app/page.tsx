@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { io, type Socket } from "socket.io-client";
 import { DISTRICTS, shippingFeeFor } from "@/lib/districts";
 import { chatIdToPhone } from "@/lib/phone";
@@ -347,6 +348,17 @@ export default function Workspace() {
   const [attach, setAttach] = useState<{ mime: string; data: string } | null>(null);
   const [sendingPhoto, setSendingPhoto] = useState(false);
   const [deletingChat, setDeletingChat] = useState(false);
+  const [missedCount, setMissedCount] = useState(0);
+
+  // People who said yes and were never booked (read by the evening scan).
+  useEffect(() => {
+    fetch("/api/missed-orders", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : { items: [] }))
+      .then((data: { items: Array<{ verdict: string }> }) =>
+        setMissedCount(data.items.filter((item) => item.verdict === "agreed").length)
+      )
+      .catch(() => {});
+  }, []);
 
   const activeChatIdRef = useRef<string | null>(null);
   const dispatchKeyRef = useRef<{ chatId: string; key: string } | null>(null);
@@ -1321,6 +1333,14 @@ export default function Workspace() {
             🔔 {staleCount} chat{staleCount === 1 ? "" : "s"} stuck mid-order — tap to review
             &amp; nudge
           </button>
+        )}
+        {missedCount > 0 && (
+          <Link
+            href="/missed-orders"
+            className="border-b-2 border-cardline bg-flame-tint px-3 py-2 text-left font-display text-xs font-extrabold text-flame-dark transition hover:bg-flame-tint/70"
+          >
+            🧾 {missedCount} customer{missedCount === 1 ? "" : "s"} said yes but {missedCount === 1 ? "has" : "have"} no order — see who
+          </Link>
         )}
         {workerOffline && (
           <div className="border-b-2 border-cardline bg-flame-tint p-3 font-display text-xs font-bold text-flame-dark">

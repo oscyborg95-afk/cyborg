@@ -180,6 +180,15 @@ export async function purgeCustomerData(
       if (learning.rows[0]?.ok) {
         await db.query("delete from ai_learning_conversations where phone_key=$1", [phoneKey]);
       }
+      // Missed-order results quote the customer. A privacy-ID chat is filed under
+      // the real number, so the chat ID is what finds it.
+      const missed = await db.query("select to_regclass('missed_order_checks') is not null as ok");
+      if (missed.rows[0]?.ok) {
+        await db.query(
+          "delete from missed_order_checks where phone_key=$1 or chat_ids ? $2",
+          [phoneKey, chatId]
+        );
+      }
       const profiles = await db.query(
         "delete from customer_profiles where phone_key=$1",
         [phoneKey]
