@@ -245,3 +245,23 @@ export function finalVerdict(
   if (read.verdict === "deciding" && (candidate.sentPhone || candidate.hasMedia)) return "check";
   return read.verdict;
 }
+
+// The fast model reads every chat; a stronger, slower one takes a second look
+// at the ones the owner might act on, and its answer replaces the first. A
+// phone number is the strongest sign, so those get a second look whatever the
+// first read said.
+export function needsSecondLook(verdict: string, sentPhone: boolean): boolean {
+  return sentPhone || (SHOWN_VERDICTS as readonly string[]).includes(verdict);
+}
+
+const SECOND_LOOK_RANK: Record<string, number> = { agreed: 0, check: 1, waiting: 2, deciding: 4 };
+
+// Most likely money first: "said yes", then the ones a person must read, then
+// numbers the first read waved off, and the undecided last. Newest first within.
+export function secondLookOrder(
+  a: { verdict: string; sentPhone: boolean; lastInbound: number },
+  b: { verdict: string; sentPhone: boolean; lastInbound: number }
+): number {
+  const rank = (x: typeof a) => SECOND_LOOK_RANK[x.verdict] ?? 3;
+  return rank(a) - rank(b) || b.lastInbound - a.lastInbound;
+}

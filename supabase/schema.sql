@@ -654,6 +654,7 @@ create table if not exists missed_order_checks (
   last_inbound_ts bigint not null default 0,
   read_ts bigint not null default 0,
   cleared_ts bigint not null default 0,
+  checked_ts bigint not null default 0,
   updated_at timestamptz not null default now()
 );
 create table if not exists missed_order_scans (

@@ -28,7 +28,7 @@ export default function MissedOrdersPage() {
   const [error, setError] = useState("");
   const [tab, setTab] = useState<ShownVerdict>("agreed");
   // Null when no scan is running; otherwise how far it has got.
-  const [scan, setScan] = useState<{ read: number; remaining: number | null } | null>(null);
+  const [scan, setScan] = useState<{ read: number; remaining: number | null; checked: number; toCheck: number } | null>(null);
   const [scanNote, setScanNote] = useState("");
   const [saving, setSaving] = useState<string | null>(null);
   const [lastCleared, setLastCleared] = useState<MissedOrder | null>(null);
@@ -64,15 +64,17 @@ export default function MissedOrdersPage() {
   const runScan = async () => {
     setScanNote("");
     setError("");
-    setScan({ read: 0, remaining: null });
+    setScan({ read: 0, remaining: null, checked: 0, toCheck: 0 });
     let read = 0;
+    let checked = 0;
     try {
       for (;;) {
         const res = await fetch("/api/missed-orders", { method: "POST" });
         const data = (await res.json()) as ScanResult & { error?: string };
         if (!res.ok) throw new Error(data.error || "The scan stopped. Please try again.");
         read += data.read;
-        setScan({ read, remaining: data.remaining });
+        checked += data.checked;
+        setScan({ read, remaining: data.remaining, checked, toCheck: data.toCheck });
         await load();
         if (data.stopped) {
           setScanNote(data.remaining > 0 ? `${data.stopped} ${data.remaining} chats left.` : data.stopped);
@@ -82,13 +84,22 @@ export default function MissedOrdersPage() {
           await new Promise((resolve) => setTimeout(resolve, data.waitMs));
           continue;
         }
+        // Every chat has its first read: keep going for second looks while
+        // they move. A call that read chats may have had no time left for one.
+        if (data.remaining === 0 && data.toCheck > 0 && (data.checked > 0 || data.read > 0)) continue;
         if (data.remaining === 0 || data.read === 0) {
-          setScanNote(
+          const second =
             data.remaining > 0
+              ? ""
+              : `${checked > 0 ? ` ${checked} double-checked by the stronger model.` : ""}${
+                  data.toCheck > 0 ? ` ${data.toCheck} still wait for a second look; it is slow on the free plan, so the rest come with later scans.` : ""
+                }`;
+          setScanNote(
+            (data.remaining > 0
               ? `Paused with ${data.remaining} chats left. Tap Scan now to carry on.`
               : read === 0
                 ? "No new messages since the last scan."
-                : `Read ${read} chat${read === 1 ? "" : "s"}. All up to date.`
+                : `Read ${read} chat${read === 1 ? "" : "s"}. All up to date.`) + second
           );
           break;
         }
@@ -149,8 +160,10 @@ export default function MissedOrdersPage() {
         {scan
           ? scan.remaining === null
             ? "Reading your chats. The first scan can take 10 minutes or more, so keep this page open."
-            : `${scan.read} chats read, ${scan.remaining} to go. Keep this page open.`
-          : scanNote || (lastScan ? `Last full scan ${timeAgo(lastScan)}. Runs by itself every evening around 6 pm.` : "")}
+            : scan.remaining > 0 || scan.toCheck === 0
+              ? `${scan.read} chats read, ${scan.remaining} to go. Keep this page open.`
+              : `All chats read. Double-checking with the stronger model: ${scan.checked} done, ${scan.toCheck} to go. You can leave; the rest are done in later scans.`
+          : scanNote || (lastScan ? `Last full scan ${timeAgo(lastScan)}. Runs by itself every evening around 6 and 10 pm.` : "")}
       </p>
 
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" role="group" aria-label="Show">
@@ -235,6 +248,9 @@ function MissedRow({ item, busy, onClear }: { item: MissedOrder; busy: boolean; 
             <span className="break-words font-display text-base font-extrabold text-ink">{nameOf(item)}</span>
             {item.sent_phone && (
               <span className="rounded-lg bg-pond px-2 py-0.5 font-display text-[11px] font-extrabold text-frog-dark">Sent a phone number</span>
+            )}
+            {item.double_checked && (
+              <span title="A stronger Gemini model read this chat a second time" className="rounded-lg bg-pond px-2 py-0.5 font-display text-[11px] font-extrabold text-frog-dark">✓ Double-checked</span>
             )}
             {item.ordered_before && (
               <span className="rounded-lg bg-sky-tint px-2 py-0.5 font-display text-[11px] font-extrabold text-sky-dark">Ordered before</span>

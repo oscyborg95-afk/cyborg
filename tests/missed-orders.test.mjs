@@ -10,6 +10,8 @@ import {
   QUIET_MS,
   redact,
   WINDOW_MS,
+  needsSecondLook,
+  secondLookOrder,
 } from "../lib/missed-orders-policy.ts";
 
 const NOW = Date.UTC(2026, 11, 14, 12);
@@ -142,4 +144,23 @@ test("the per-minute limit is waited out, the daily one is not", () => {
   assert.equal(minuteLimitWaitMs(body("GenerateRequestsPerDayPerProjectPerModel-FreeTier")), null);
   assert.equal(minuteLimitWaitMs("PerMinute"), 61_000);
   assert.equal(minuteLimitWaitMs("quota"), null);
+});
+
+test("the stronger model looks again at what the owner may act on, most likely money first", () => {
+  assert.equal(needsSecondLook("agreed", false), true);
+  assert.equal(needsSecondLook("deciding", false), true);
+  assert.equal(needsSecondLook("not_an_order", false), false);
+  assert.equal(needsSecondLook("not_an_order", true), true);
+  const row = (verdict, sentPhone, lastInbound) => ({ verdict, sentPhone, lastInbound });
+  const sorted = [
+    row("deciding", false, 9),
+    row("not_an_order", true, 5),
+    row("waiting", false, 1),
+    row("agreed", false, 2),
+    row("agreed", true, 3),
+    row("check", true, 4),
+  ].sort(secondLookOrder);
+  assert.deepEqual(sorted.map((r) => `${r.verdict}:${r.lastInbound}`), [
+    "agreed:3", "agreed:2", "check:4", "waiting:1", "not_an_order:5", "deciding:9",
+  ]);
 });

@@ -14,7 +14,9 @@ import {
   minuteLimitWaitMs,
   MISSED_ORDER_PROMPT,
   MODEL_VERDICTS,
+  needsSecondLook,
   parseModelReads,
+  secondLookOrder,
   SHOWN_VERDICTS,
   WINDOW_MS,
   type Candidate,
@@ -37,6 +39,13 @@ const CALL_TIMEOUT_MS = 15_000;
 // start another.
 const BATCH_DEADLINE_MS = 30_000;
 const BATCH_TRIES = 3;
+// The second look. Free-tier calls to the bigger models wait in a slow queue
+// (12-60s even for a one-word reply in Dec 2026), so they get one try each and
+// whatever does not fit waits for the next scan. Nothing here may push a call
+// past the route's 60s limit.
+const CHECK_MODEL = process.env.MISSED_ORDER_CHECK_MODEL || "gemini-3.8-flash";
+const CHECK_CONCURRENCY = 3;
+const CHECK_CALL_MS = 42_000;
 
 export interface MissedOrder {
   customer_key: string;
@@ -49,6 +58,8 @@ export interface MissedOrder {
   sent_phone: boolean;
   ordered_before: boolean;
   last_inbound_ts: number;
+  // The stronger model has read this chat as it stands now.
+  double_checked: boolean;
 }
 
 export interface ScanResult {
@@ -58,6 +69,9 @@ export interface ScanResult {
   stopped: string | null;
   // Gemini's per-minute limit was reached: call again after this long.
   waitMs: number;
+  // Second looks done in this call, and how many still wait for one.
+  checked: number;
+  toCheck: number;
 }
 
 const ready = new Set<string>();
@@ -86,6 +100,9 @@ async function ensureMissedOrderSchema(): Promise<void> {
         cleared_ts bigint not null default 0,
         updated_at timestamptz not null default now()
       );
+      -- read_ts of the transcript the stronger model last read; equal to
+      -- read_ts when the verdict shown is its own.
+      alter table missed_order_checks add column if not exists checked_ts bigint not null default 0;
       create table if not exists missed_order_scans (
         id int primary key default 1,
         finished_at timestamptz not null default now()
@@ -107,7 +124,13 @@ async function hasOwnChats(): Promise<boolean> {
   return Boolean(rows[0]?.ok);
 }
 
-async function loadCandidates(now: number): Promise<{ candidates: Candidate[]; readTs: Map<string, number> }> {
+interface SavedCheck {
+  readTs: number;
+  checkedTs: number;
+  verdict: string;
+}
+
+async function loadCandidates(now: number): Promise<{ candidates: Candidate[]; saved: Map<string, SavedCheck> }> {
   const from = now - WINDOW_MS;
   const [chats, inbound, orders, shipped, checks] = await Promise.all([
     queryDatabase<{ jid: string; name: string; last_ts: string; phone: string | null }>(
@@ -137,8 +160,8 @@ async function loadCandidates(now: number): Promise<{ candidates: Candidate[]; r
     queryDatabase<{ chat_id: string; at: string }>(
       "select chat_id, updated_at as at from chat_states where state = 'SHIPPED'"
     ),
-    queryDatabase<{ customer_key: string; read_ts: string; cleared_ts: string }>(
-      "select customer_key, read_ts, cleared_ts from missed_order_checks"
+    queryDatabase<{ customer_key: string; read_ts: string; cleared_ts: string; checked_ts: string; verdict: string }>(
+      "select customer_key, read_ts, cleared_ts, checked_ts, verdict from missed_order_checks"
     ),
   ]);
   return {
@@ -157,7 +180,9 @@ async function loadCandidates(now: number): Promise<{ candidates: Candidate[]; r
       cleared: new Map(checks.rows.map((r) => [r.customer_key, Number(r.cleared_ts)])),
       now,
     }),
-    readTs: new Map(checks.rows.map((r) => [r.customer_key, Number(r.read_ts)])),
+    saved: new Map(
+      checks.rows.map((r) => [r.customer_key, { readTs: Number(r.read_ts), checkedTs: Number(r.checked_ts), verdict: r.verdict }])
+    ),
   };
 }
 
@@ -194,7 +219,22 @@ class PauseScan extends Error {
   }
 }
 
-async function readWithGemini(batch: Candidate[], transcripts: Map<string, TranscriptMessage[]>, keys: string[]): Promise<Map<string, ModelRead>> {
+interface ReadOptions {
+  model: string;
+  deadlineMs: number;
+  tries: number;
+  // The first read falls back to the parser's model when Google retires its own.
+  fallback?: string;
+}
+
+const FIRST_READ: () => ReadOptions = () => ({ model: scanModel, deadlineMs: BATCH_DEADLINE_MS, tries: BATCH_TRIES, fallback: PARSER_MODEL });
+
+async function readWithGemini(
+  batch: Candidate[],
+  transcripts: Map<string, TranscriptMessage[]>,
+  keys: string[],
+  options: ReadOptions
+): Promise<Map<string, ModelRead>> {
   const ids = new Map(batch.map((c, i) => [String(i + 1), c]));
   const body = JSON.stringify({
     system_instruction: { parts: [{ text: MISSED_ORDER_PROMPT }] },
@@ -224,15 +264,16 @@ async function readWithGemini(batch: Candidate[], transcripts: Map<string, Trans
 
   // Busy (503) and slow answers are common on the free tier and pass quickly; a
   // used-up quota (429) does not, so that only moves on to another key.
-  const deadline = Date.now() + BATCH_DEADLINE_MS;
+  const deadline = Date.now() + options.deadlineMs;
   const spent = new Set<string>();
-  for (let attempt = 0; attempt < BATCH_TRIES; attempt++) {
+  let model = options.model;
+  for (let attempt = 0; attempt < options.tries; attempt++) {
     const key = keys.filter((k) => !spent.has(k))[attempt % (keys.length - spent.size)];
-    const canRetry = attempt < BATCH_TRIES - 1 && deadline - Date.now() > 5_000;
-    const request = googleGenerateContentRequest(key, scanModel);
+    const canRetry = attempt < options.tries - 1 && deadline - Date.now() > 5_000;
+    const request = googleGenerateContentRequest(key, model);
     let res: Response;
     try {
-      const timeout = Math.max(1_000, Math.min(CALL_TIMEOUT_MS, deadline - Date.now()));
+      const timeout = Math.max(1_000, Math.min(options.tries > 1 ? CALL_TIMEOUT_MS : options.deadlineMs, deadline - Date.now()));
       res = await fetch(request.url, { method: "POST", headers: request.headers, body, signal: AbortSignal.timeout(timeout) });
     } catch {
       if (canRetry) continue;
@@ -245,8 +286,8 @@ async function readWithGemini(batch: Candidate[], transcripts: Map<string, Trans
       if (waitMs !== null) throw new PauseScan(waitMs);
       throw new StopScan("The free Gemini limit is used up for now. The rest will be read next time.");
     }
-    if (res.status === 404 && scanModel !== PARSER_MODEL && canRetry) {
-      scanModel = PARSER_MODEL;
+    if (res.status === 404 && options.fallback && model !== options.fallback && canRetry) {
+      model = scanModel = options.fallback;
       continue;
     }
     if (res.status >= 500 && canRetry) {
@@ -254,7 +295,7 @@ async function readWithGemini(batch: Candidate[], transcripts: Map<string, Trans
       continue;
     }
     if (!res.ok) {
-      console.error(`[missed-orders] Gemini ${res.status}: ${(await res.text()).slice(0, 200)}`);
+      console.error(`[missed-orders] Gemini ${model} ${res.status}: ${(await res.text()).slice(0, 200)}`);
       throw new StopScan(res.status === 401 || res.status === 403
         ? "Google rejected the Gemini key. Check it in Settings."
         : "Gemini could not read the chats right now. Try again in a few minutes.");
@@ -296,12 +337,20 @@ async function saveCheck(c: Candidate, verdict: MissedVerdict, reason: string, q
 // and again: a chat is only re-read once it has a new message.
 export async function scanMissedOrders(budgetMs: number): Promise<ScanResult> {
   const started = Date.now();
-  if (!usingSupabase) return { read: 0, remaining: 0, waitMs: 0, stopped: "Chats are only stored when the database is connected." };
+  if (!usingSupabase) return { read: 0, remaining: 0, waitMs: 0, checked: 0, toCheck: 0, stopped: "Chats are only stored when the database is connected." };
   await ensureMissedOrderSchema();
-  if (!(await hasOwnChats())) return { read: 0, remaining: 0, waitMs: 0, stopped: "Link WhatsApp first, so there are chats to read." };
+  if (!(await hasOwnChats())) return { read: 0, remaining: 0, waitMs: 0, checked: 0, toCheck: 0, stopped: "Link WhatsApp first, so there are chats to read." };
 
-  const { candidates, readTs } = await loadCandidates(started);
-  const todo = candidates.filter((c) => (readTs.get(c.key) ?? 0) < c.lastTs);
+  const { candidates, saved } = await loadCandidates(started);
+  const todo = candidates.filter((c) => (saved.get(c.key)?.readTs ?? 0) < c.lastTs);
+  // Read before and not yet seen by the stronger model. Chats read in this call
+  // join as they are saved.
+  const toCheck: ToCheck[] = candidates
+    .filter((c) => {
+      const s = saved.get(c.key);
+      return s && s.readTs >= c.lastTs && s.checkedTs < s.readTs && needsSecondLook(s.verdict, c.sentPhone);
+    })
+    .map((c) => ({ ...c, verdict: saved.get(c.key)!.verdict, readTs: saved.get(c.key)!.readTs }));
   const settings = await getSettings();
   const keys = [...new Set((settings.gemini_api_key || process.env.GEMINI_API_KEY || "").split(/[\s,]+/).filter(Boolean))];
 
@@ -319,18 +368,14 @@ export async function scanMissedOrders(budgetMs: number): Promise<ScanResult> {
       const batch = queue.splice(0, BATCH_SIZE);
       try {
         const transcripts = await loadTranscripts(batch, started);
-        const reads = await readWithGemini(batch, transcripts, keys);
+        const reads = await readWithGemini(batch, transcripts, keys, FIRST_READ());
         for (const c of batch) {
           const answer = reads.get(c.key);
+          const verdict = answer ? finalVerdict(answer, c) : "check";
           // A chat the model skipped is shown for a person to read, and counts
           // as read so one odd chat cannot hold up every scan.
-          await saveCheck(
-            c,
-            answer ? finalVerdict(answer, c) : "check",
-            answer?.reason ?? "Gemini could not read this chat.",
-            answer?.quote ?? "",
-            c.lastTs
-          );
+          await saveCheck(c, verdict, answer?.reason ?? "Gemini could not read this chat.", answer?.quote ?? "", c.lastTs);
+          if (needsSecondLook(verdict, c.sentPhone)) toCheck.push({ ...c, verdict, readTs: c.lastTs });
           read++;
         }
       } catch (error) {
@@ -356,7 +401,59 @@ export async function scanMissedOrders(budgetMs: number): Promise<ScanResult> {
        on conflict (id) do update set finished_at = now()`
     );
   }
-  return { read, remaining: queue.length, stopped, waitMs: queue.length > 0 ? Math.max(0, resumeAt - Date.now()) : 0 };
+
+  // Second looks only once every chat has its first read, so the slow model
+  // never holds up the fast one.
+  toCheck.sort(secondLookOrder);
+  const checked = queue.length === 0 && !stopped ? await secondLook(toCheck, keys, started + budgetMs, started) : 0;
+  return {
+    read,
+    remaining: queue.length,
+    stopped,
+    waitMs: queue.length > 0 ? Math.max(0, resumeAt - Date.now()) : 0,
+    checked,
+    toCheck: toCheck.length,
+  };
+}
+
+// Takes chats off the front of `toCheck` as they are done. Any failure (slow
+// queue, limit, outage) just ends the round: the first read stays on the page
+// and the chat is tried again next scan.
+type ToCheck = Candidate & { verdict: string; readTs: number };
+
+async function secondLook(toCheck: ToCheck[], keys: string[], endAt: number, now: number): Promise<number> {
+  let checked = 0;
+  let failed = false;
+  const options: ReadOptions = { model: CHECK_MODEL, deadlineMs: CHECK_CALL_MS, tries: 1 };
+  const worker = async () => {
+    while (toCheck.length > 0 && !failed && Date.now() + CHECK_CALL_MS + 3_000 < endAt) {
+      const batch = toCheck.splice(0, BATCH_SIZE);
+      try {
+        const transcripts = await loadTranscripts(batch, now);
+        const reads = await readWithGemini(batch, transcripts, keys, options);
+        for (const c of batch) {
+          const answer = reads.get(c.key);
+          // Skipped by the stronger model: the first read stands, and is not
+          // asked about again until the customer writes more.
+          await queryDatabase(
+            `update missed_order_checks
+                set verdict = coalesce($3, verdict), reason = coalesce($4, reason), quote = coalesce($5, quote),
+                    checked_ts = read_ts, updated_at = now()
+              where customer_key = $1 and read_ts = $2`,
+            [c.key, c.readTs, answer ? finalVerdict(answer, c) : null, answer?.reason ?? null, answer?.quote ?? null]
+          );
+          checked++;
+        }
+      } catch (error) {
+        toCheck.unshift(...batch);
+        failed = true;
+        if (!(error instanceof StopScan || error instanceof PauseScan)) throw error;
+        console.warn(`[missed-orders] second look stopped: ${error.message}`);
+      }
+    }
+  };
+  if (keys.length > 0) await Promise.all(Array.from({ length: CHECK_CONCURRENCY }, worker));
+  return checked;
 }
 
 export async function listMissedOrders(): Promise<{ items: MissedOrder[]; lastScan: string | null }> {
@@ -368,7 +465,8 @@ export async function listMissedOrders(): Promise<{ items: MissedOrder[]; lastSc
   const [items, scan] = await Promise.all([
     queryDatabase(
       `select c.customer_key, c.chat_id, c.name, c.phone_key, c.verdict, c.reason, c.quote,
-              c.sent_phone, c.ordered_before, c.last_inbound_ts
+              c.sent_phone, c.ordered_before, c.last_inbound_ts,
+              c.checked_ts > 0 and c.checked_ts >= c.read_ts as double_checked
          from missed_order_checks c
         where c.verdict = any($1::text[])
           and c.last_inbound_ts > $2 and c.last_inbound_ts > c.cleared_ts

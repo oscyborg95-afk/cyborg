@@ -6,7 +6,8 @@ import { listActiveTenants } from "@/lib/tenants";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-// The evening scan (vercel.json, about 18:00 Colombo). Authenticated like the
+// The evening scans (vercel.json, about 18:00 and 22:00 Colombo; the late one
+// mostly catches up on second looks). Authenticated like the
 // other cron routes; proxy.ts lets it through without a login.
 export async function GET(req: NextRequest) {
   const secret = process.env.CRON_SECRET;
