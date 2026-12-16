@@ -137,7 +137,7 @@ export default function MissedOrdersPage() {
         <div className="min-w-0 flex-1 basis-52">
           <h1 className="font-display text-2xl font-extrabold text-ink">Missed orders</h1>
           <p className="text-sm font-bold text-ink-soft">
-            Customers from the last 14 days who wanted to buy but have no order.
+            Customers from the last 14 days who wanted to buy but have no order. Chats active in the last 10 minutes wait for the next scan.
           </p>
         </div>
         <Button tone="frog" disabled={scan !== null} onClick={() => void runScan()} className="min-h-11 w-full sm:w-auto">

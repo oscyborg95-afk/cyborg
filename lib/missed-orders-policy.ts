@@ -16,8 +16,10 @@ export const SHOWN_VERDICTS = ["agreed", "waiting", "check", "deciding"] as cons
 export type ShownVerdict = (typeof SHOWN_VERDICTS)[number];
 
 export const WINDOW_MS = 14 * 86_400_000;
-// A chat still going on is not a forgotten one.
-export const QUIET_MS = 60 * 60_000;
+// Someone typing their address right now is left for the next scan. Kept
+// short: the owner scans mid-morning to catch what came in, and an hour hid
+// most of the morning's customers.
+export const QUIET_MS = 10 * 60_000;
 export const BATCH_SIZE = 5;
 export const MAX_MESSAGES = 30;
 
