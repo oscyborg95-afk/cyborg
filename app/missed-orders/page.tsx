@@ -92,7 +92,9 @@ export default function MissedOrdersPage() {
             data.remaining > 0
               ? ""
               : `${checked > 0 ? ` ${checked} double-checked by the stronger model.` : ""}${
-                  data.toCheck > 0 ? ` ${data.toCheck} still wait for a second look; it is slow on the free plan, so the rest come with later scans.` : ""
+                  data.toCheck > 0
+                    ? ` ${data.toCheck} still wait for a second look. ${data.checkNote ?? "The rest come with later scans."}`
+                    : ""
                 }`;
           setScanNote(
             (data.remaining > 0

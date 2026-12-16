@@ -40,12 +40,16 @@ const CALL_TIMEOUT_MS = 15_000;
 const BATCH_DEADLINE_MS = 30_000;
 const BATCH_TRIES = 3;
 // The second look. Free-tier calls to the bigger models wait in a slow queue
-// (12-60s even for a one-word reply in Dec 2026), so they get one try each and
-// whatever does not fit waits for the next scan. Nothing here may push a call
-// past the route's 60s limit.
+// (12-60s even for a one-word reply in Dec 2026) and often answer "high
+// demand" at once, so a batch retries once within one window and whatever does
+// not fit waits for the next scan. Nothing here may push a call past the
+// route's 60s limit. Its free tier allows only 20 calls a day (Dec 2026), and
+// failed calls seem to count, so retries are kept few: 20 calls is up to 100
+// chats, about twice a normal day's second looks.
 const CHECK_MODEL = process.env.MISSED_ORDER_CHECK_MODEL || "gemini-3.8-flash";
 const CHECK_CONCURRENCY = 3;
 const CHECK_CALL_MS = 42_000;
+const CHECK_TRIES = 2;
 
 export interface MissedOrder {
   customer_key: string;
@@ -72,6 +76,8 @@ export interface ScanResult {
   // Second looks done in this call, and how many still wait for one.
   checked: number;
   toCheck: number;
+  // Why second looks stopped, in words for the owner. Null when they did not.
+  checkNote: string | null;
 }
 
 const ready = new Set<string>();
@@ -222,12 +228,20 @@ class PauseScan extends Error {
 interface ReadOptions {
   model: string;
   deadlineMs: number;
+  // Longest one call may take; the whole deadline when unset.
+  callMs?: number;
   tries: number;
   // The first read falls back to the parser's model when Google retires its own.
   fallback?: string;
 }
 
-const FIRST_READ: () => ReadOptions = () => ({ model: scanModel, deadlineMs: BATCH_DEADLINE_MS, tries: BATCH_TRIES, fallback: PARSER_MODEL });
+const FIRST_READ: () => ReadOptions = () => ({
+  model: scanModel,
+  deadlineMs: BATCH_DEADLINE_MS,
+  callMs: CALL_TIMEOUT_MS,
+  tries: BATCH_TRIES,
+  fallback: PARSER_MODEL,
+});
 
 async function readWithGemini(
   batch: Candidate[],
@@ -273,7 +287,7 @@ async function readWithGemini(
     const request = googleGenerateContentRequest(key, model);
     let res: Response;
     try {
-      const timeout = Math.max(1_000, Math.min(options.tries > 1 ? CALL_TIMEOUT_MS : options.deadlineMs, deadline - Date.now()));
+      const timeout = Math.max(1_000, Math.min(options.callMs ?? options.deadlineMs, deadline - Date.now()));
       res = await fetch(request.url, { method: "POST", headers: request.headers, body, signal: AbortSignal.timeout(timeout) });
     } catch {
       if (canRetry) continue;
@@ -337,9 +351,9 @@ async function saveCheck(c: Candidate, verdict: MissedVerdict, reason: string, q
 // and again: a chat is only re-read once it has a new message.
 export async function scanMissedOrders(budgetMs: number): Promise<ScanResult> {
   const started = Date.now();
-  if (!usingSupabase) return { read: 0, remaining: 0, waitMs: 0, checked: 0, toCheck: 0, stopped: "Chats are only stored when the database is connected." };
+  if (!usingSupabase) return { read: 0, remaining: 0, waitMs: 0, checked: 0, toCheck: 0, checkNote: null, stopped: "Chats are only stored when the database is connected." };
   await ensureMissedOrderSchema();
-  if (!(await hasOwnChats())) return { read: 0, remaining: 0, waitMs: 0, checked: 0, toCheck: 0, stopped: "Link WhatsApp first, so there are chats to read." };
+  if (!(await hasOwnChats())) return { read: 0, remaining: 0, waitMs: 0, checked: 0, toCheck: 0, checkNote: null, stopped: "Link WhatsApp first, so there are chats to read." };
 
   const { candidates, saved } = await loadCandidates(started);
   const todo = candidates.filter((c) => (saved.get(c.key)?.readTs ?? 0) < c.lastTs);
@@ -405,7 +419,8 @@ export async function scanMissedOrders(budgetMs: number): Promise<ScanResult> {
   // Second looks only once every chat has its first read, so the slow model
   // never holds up the fast one.
   toCheck.sort(secondLookOrder);
-  const checked = queue.length === 0 && !stopped ? await secondLook(toCheck, keys, started + budgetMs, started) : 0;
+  const { checked, note: checkNote } =
+    queue.length === 0 && !stopped ? await secondLook(toCheck, keys, started + budgetMs, started) : { checked: 0, note: null };
   return {
     read,
     remaining: queue.length,
@@ -413,6 +428,7 @@ export async function scanMissedOrders(budgetMs: number): Promise<ScanResult> {
     waitMs: queue.length > 0 ? Math.max(0, resumeAt - Date.now()) : 0,
     checked,
     toCheck: toCheck.length,
+    checkNote,
   };
 }
 
@@ -421,10 +437,16 @@ export async function scanMissedOrders(budgetMs: number): Promise<ScanResult> {
 // and the chat is tried again next scan.
 type ToCheck = Candidate & { verdict: string; readTs: number };
 
-async function secondLook(toCheck: ToCheck[], keys: string[], endAt: number, now: number): Promise<number> {
+async function secondLook(
+  toCheck: ToCheck[],
+  keys: string[],
+  endAt: number,
+  now: number
+): Promise<{ checked: number; note: string | null }> {
   let checked = 0;
   let failed = false;
-  const options: ReadOptions = { model: CHECK_MODEL, deadlineMs: CHECK_CALL_MS, tries: 1 };
+  let note: string | null = null;
+  const options: ReadOptions = { model: CHECK_MODEL, deadlineMs: CHECK_CALL_MS, tries: CHECK_TRIES };
   const worker = async () => {
     while (toCheck.length > 0 && !failed && Date.now() + CHECK_CALL_MS + 3_000 < endAt) {
       const batch = toCheck.splice(0, BATCH_SIZE);
@@ -449,11 +471,14 @@ async function secondLook(toCheck: ToCheck[], keys: string[], endAt: number, now
         failed = true;
         if (!(error instanceof StopScan || error instanceof PauseScan)) throw error;
         console.warn(`[missed-orders] second look stopped: ${error.message}`);
+        note = error instanceof StopScan && /limit is used up/.test(error.message)
+          ? "The stronger model's free limit for today is used up; the rest are double-checked tomorrow."
+          : "The stronger model is busy right now; the rest are double-checked in a later scan.";
       }
     }
   };
   if (keys.length > 0) await Promise.all(Array.from({ length: CHECK_CONCURRENCY }, worker));
-  return checked;
+  return { checked, note };
 }
 
 export async function listMissedOrders(): Promise<{ items: MissedOrder[]; lastScan: string | null }> {
