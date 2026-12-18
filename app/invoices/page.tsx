@@ -1,7 +1,7 @@
 "use client";
 
 // Batch invoice printing: pick a day or range, get every booked order as printable
-// sheets — 8, 4 or 2 per A4, or one per 6×4" thermal label — each with the
+// sheets — 8, 4 or 2 per A4, or one per 100×150 / 100×75 mm thermal label — each with the
 // business block, customer block, item, COD breakdown and a scannable Code-128 barcode of the courier tracking ID.
 // Browser print → save the whole batch as one PDF or send straight to paper.
 //
@@ -40,6 +40,12 @@ const LAYOUTS = {
   label100x75: { label: "100×75 label", hint: "Thermal roll · small", perSheet: 1, paper: "100×75 mm", page: "100mm 75mm", unit: "label" },
 } as const;
 const isLabel = (key: LayoutKey) => key === "label100x150" || key === "label100x75";
+// Thermal label printers (the XP-DT426B included) print 203 dots per inch; the
+// barcode snaps its bars to that grid on label layouts.
+const THERMAL_DPI = 203;
+// The phone sign forced to its plain-text form: as a colour emoji it prints as
+// grey speckles on a thermal label.
+const TEL = "\u260E\uFE0E";
 type LayoutKey = keyof typeof LAYOUTS;
 const LAYOUT_STORAGE_KEY = "invoice-layout";
 const DEFAULT_LAYOUT: LayoutKey = "a4x8";
@@ -111,6 +117,9 @@ export default function InvoicesPage() {
   const [printCheck, setPrintCheck] = useState<string[] | null>(null);
   const [marking, setMarking] = useState(false);
   const [markError, setMarkError] = useState<string | null>(null);
+  // "It stopped partway" in the print check: the label number typed in, or
+  // null while that option is closed.
+  const [stopAt, setStopAt] = useState<string | null>(null);
   const [settings, setSettings] = useState<BusinessSettings | null>(null);
   const [filterMode, setFilterMode] = useState<DateFilterMode>("unprinted");
   const [date, setDate] = useState(today);
@@ -338,6 +347,10 @@ export default function InvoicesPage() {
       ),
     [selected, layout.perSheet, layout.unit]
   );
+  // Invoices in the order they come out of the printer, numbered 1…N on paper
+  // so a batch that stops partway can carry on from the first missing one.
+  const printOrder = useMemo(() => sheets.flatMap((sheet) => sheet.orders), [sheets]);
+  const labelNo = useMemo(() => new Map(printOrder.map((o, i) => [o.id, i + 1])), [printOrder]);
   // The one stack currently ticked on its own, if any.
   const onlyStack: InvoiceStack | null = useMemo(() => {
     const ticked = splitIntoStacks(selected);
@@ -383,31 +396,56 @@ export default function InvoicesPage() {
   // Record (or undo) "printed" for these orders, then patch them locally — the
   // batch is not re-read. Printed ones drop out of "Not printed yet" and are
   // unticked in a date batch.
+  const saveMarks = async (ids: string[], printed: boolean) => {
+    if (ids.length === 0) return;
+    const res = await fetch("/api/invoices/printed", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids, printed }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Could not save the print status");
+    const stamps = new Map(
+      (data.updated as Array<Pick<Order, "id" | "invoice_printed_at" | "invoice_sent_at">>).map((u) => [u.id, u])
+    );
+    setOrders((prev) => prev.map((o) => (stamps.has(o.id) ? { ...o, ...stamps.get(o.id) } : o)));
+    setExcluded((prev) => {
+      const next = new Set(prev);
+      for (const id of stamps.keys()) {
+        if (printed) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  };
   const markPrinted = async (ids: string[], printed: boolean) => {
     if (ids.length === 0) return;
     setMarking(true);
     setMarkError(null);
     try {
-      const res = await fetch("/api/invoices/printed", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ids, printed }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Could not save the print status");
-      const stamps = new Map(
-        (data.updated as Array<Pick<Order, "id" | "invoice_printed_at" | "invoice_sent_at">>).map((u) => [u.id, u])
-      );
-      setOrders((prev) => prev.map((o) => (stamps.has(o.id) ? { ...o, ...stamps.get(o.id) } : o)));
-      setExcluded((prev) => {
-        const next = new Set(prev);
-        for (const id of stamps.keys()) {
-          if (printed) next.add(id);
-          else next.delete(id);
-        }
-        return next;
-      });
+      await saveMarks(ids, printed);
       setPrintCheck(null);
+    } catch (err) {
+      setMarkError(err instanceof Error ? err.message : "Could not save the print status");
+    } finally {
+      setMarking(false);
+    }
+  };
+
+  // The printer stopped partway: labels before #firstMissing came out and are
+  // marked printed; the rest go back to "not sent" and stay ticked, so the next
+  // Print carries on from there (numbered from 1 again).
+  const resumeFrom = async (batch: string[], firstMissing: number) => {
+    setMarking(true);
+    setMarkError(null);
+    try {
+      // Let the "sent" stamp land first, or it could re-stamp the rest after
+      // they were cleared.
+      await sentRef.current;
+      await saveMarks(batch.slice(0, firstMissing - 1), true);
+      await saveMarks(batch.slice(firstMissing - 1), false);
+      setPrintCheck(null);
+      setStopAt(null);
     } catch (err) {
       setMarkError(err instanceof Error ? err.message : "Could not save the print status");
     } finally {
@@ -441,10 +479,12 @@ export default function InvoicesPage() {
   // dialog closes — the browser can't tell us whether paper actually came out.
   // A reprint from history is already recorded, and re-stamping would break its
   // print run apart — so history never asks.
+  // In paper order, so "stopped at label 34" maps to the right invoices.
   const selectedIdsRef = useRef<string[]>([]);
+  const sentRef = useRef<Promise<void>>(Promise.resolve());
   useEffect(() => {
-    selectedIdsRef.current = filterMode === "history" ? [] : selected.map((o) => o.id);
-  }, [selected, filterMode]);
+    selectedIdsRef.current = filterMode === "history" ? [] : printOrder.map((o) => o.id);
+  }, [printOrder, filterMode]);
   useEffect(() => {
     let snapshot: string[] = [];
     const onBefore = () => {
@@ -453,8 +493,9 @@ export default function InvoicesPage() {
     const onAfter = () => {
       if (!snapshot.length) return;
       setMarkError(null);
+      setStopAt(null);
       setPrintCheck(snapshot);
-      void recordSent(snapshot);
+      sentRef.current = recordSent(snapshot);
     };
     window.addEventListener("beforeprint", onBefore);
     window.addEventListener("afterprint", onAfter);
@@ -650,9 +691,12 @@ export default function InvoicesPage() {
               ))}
             </div>
             {isLabel(layoutKey) && (
-              <p className="max-w-md text-xs font-semibold text-ink-soft">
-                For the thermal label printer: in the print dialog pick the label printer, paper size {layout.paper}, margins none, scale 100%.
-              </p>
+              <>
+                <p className="max-w-md text-xs font-semibold text-ink-soft">
+                  For the thermal label printer: in the print dialog pick the label printer, paper size {layout.paper}, margins none, scale 100%.
+                </p>
+                <OneClickPrintGuide paper={layout.paper} />
+              </>
             )}
           </fieldset>
 
@@ -1018,6 +1062,8 @@ export default function InvoicesPage() {
                 <InvoiceCell
                   key={order.id}
                   layoutKey={layoutKey}
+                  labelNo={labelNo.get(order.id) ?? 0}
+                  labelCount={printOrder.length}
                   order={order}
                   manifest={manifestByOrder.get(order.id)!}
                   settings={settings}
@@ -1057,6 +1103,26 @@ export default function InvoicesPage() {
                 {marking ? "Saving…" : "Yes, mark printed"}
               </Button>
             </div>
+            {printCheck.length > 1 &&
+              (stopAt === null ? (
+                <button
+                  type="button"
+                  disabled={marking}
+                  onClick={() => setStopAt("")}
+                  className="mt-3 w-full rounded-xl py-1.5 font-display text-sm font-bold text-sky-dark underline decoration-2 underline-offset-4 hover:text-ink"
+                >
+                  It stopped partway…
+                </button>
+              ) : (
+                <ResumeForm
+                  total={printCheck.length}
+                  value={stopAt}
+                  onChange={setStopAt}
+                  busy={marking}
+                  onCancel={() => setStopAt(null)}
+                  onResume={(n) => void resumeFrom(printCheck, n)}
+                />
+              ))}
           </div>
         </div>
       )}
@@ -1078,8 +1144,129 @@ export default function InvoicesPage() {
   );
 }
 
+// Chrome's --kiosk-printing flag skips the print dialog and sends straight to
+// the default printer. It goes on a separate shortcut with its own profile
+// (--user-data-dir), so the operator's everyday Chrome keeps its dialog.
+const noSubscribe = () => () => {};
+function OneClickPrintGuide({ paper }: { paper: string }) {
+  const origin = useSyncExternalStore(noSubscribe, () => window.location.origin, () => "");
+  const [copied, setCopied] = useState(false);
+  const target = `"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --kiosk-printing --user-data-dir="C:\\ChromeLabelPrinting" ${origin}/invoices`;
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(target);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard blocked: the text is selectable below.
+    }
+  };
+  return (
+    <details className="max-w-xl rounded-xl border-2 border-cardline bg-cream/60 px-3 py-2 text-sm">
+      <summary className="cursor-pointer font-display font-extrabold text-ink">
+        🖱️ Print with one click on Windows (no print dialog)
+      </summary>
+      <ol className="mt-2 list-decimal space-y-2 pl-5 font-semibold text-ink-soft">
+        <li>
+          In Windows <b className="text-ink">Settings → Bluetooth &amp; devices → Printers &amp; scanners</b>, turn off{" "}
+          <i>Let Windows manage my default printer</i>, open the Xprinter and choose <b className="text-ink">Set as default</b>.
+          In its <b className="text-ink">Printing preferences</b>, set the paper size to <b className="text-ink">{paper}</b>.
+        </li>
+        <li>
+          Right-click the desktop → <b className="text-ink">New → Shortcut</b>, paste this as the location, and name it{" "}
+          <b className="text-ink">Print labels</b>:
+          <code className="mt-1 block select-all break-all rounded-lg bg-surface px-2 py-1.5 font-mono text-xs text-ink">
+            {target}
+          </code>
+          <Button type="button" tone="ghost" onClick={() => void copy()} className="mt-1.5 !px-3 !py-1.5 !text-xs">
+            {copied ? "✅ Copied" : "📋 Copy"}
+          </Button>
+        </li>
+        <li>
+          Open <b className="text-ink">Print labels</b>{" "}and sign in once (it&apos;s a separate Chrome just for printing).
+          From then on, <b className="text-ink">Print</b> in that window sends the labels straight to the printer, and the
+          app still asks whether they all came out.
+        </li>
+      </ol>
+      <p className="mt-2 text-xs font-semibold text-ink-soft">
+        There&apos;s no dialog to pick the paper, so when you change rolls, change the paper size in Printing preferences
+        too. If Windows can&apos;t find chrome.exe, right-click your usual Chrome shortcut → Properties and use the path
+        shown in Target.
+      </p>
+    </details>
+  );
+}
+
+// "It stopped partway": every invoice carries "#n / N", so the operator types
+// the number of the first one that didn't come out properly.
+function ResumeForm({
+  total,
+  value,
+  onChange,
+  busy,
+  onCancel,
+  onResume,
+}: {
+  total: number;
+  value: string;
+  onChange: (v: string) => void;
+  busy: boolean;
+  onCancel: () => void;
+  onResume: (firstMissing: number) => void;
+}) {
+  const n = Number(value);
+  const valid = Number.isInteger(n) && n >= 1 && n <= total;
+  return (
+    <form
+      className="mt-3 rounded-xl border-2 border-cardline bg-cream/60 p-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (valid) onResume(n);
+      }}
+    >
+      <label htmlFor="resume-from" className="block font-display text-sm font-extrabold text-ink">
+        First label that didn&apos;t print properly
+      </label>
+      <p className="mt-0.5 text-xs font-semibold text-ink-soft">
+        Its number is in the top corner, e.g. #34 / {total}. Earlier ones are marked printed; this one
+        and the rest stay ticked, so press Print again to carry on.
+      </p>
+      <div className="mt-2 flex items-center gap-2">
+        <span className="font-display text-sm font-extrabold text-ink">#</span>
+        <input
+          id="resume-from"
+          type="number"
+          inputMode="numeric"
+          min={1}
+          max={total}
+          autoFocus
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          className="w-20 rounded-lg border-2 border-cardline bg-surface px-2 py-1.5 font-display text-base font-bold text-ink focus:border-frog focus:outline-none"
+        />
+        <span className="font-display text-sm font-bold text-ink-soft">of {total}</span>
+      </div>
+      {value !== "" && !valid && (
+        <p role="alert" className="mt-1 text-xs font-bold text-flame-dark">
+          Enter a number from 1 to {total}.
+        </p>
+      )}
+      <div className="mt-3 grid grid-cols-2 gap-2">
+        <Button type="button" tone="ghost" disabled={busy} onClick={onCancel}>
+          Back
+        </Button>
+        <Button type="submit" tone="frog" disabled={busy || !valid}>
+          {busy ? "Saving…" : valid ? `Reprint #${n}–${total}` : "Reprint from there"}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 function InvoiceCell({
   layoutKey,
+  labelNo,
+  labelCount,
   order,
   manifest,
   settings,
@@ -1087,6 +1274,8 @@ function InvoiceCell({
   units,
 }: {
   layoutKey: LayoutKey;
+  labelNo: number; // position in the print run, 1-based
+  labelCount: number;
   order: Order;
   manifest: ShippingManifest;
   settings: BusinessSettings;
@@ -1135,9 +1324,17 @@ function InvoiceCell({
         <div>
           <div className="inv-biz">{settings.business_name || "—"}</div>
           {settings.business_address && <div className="inv-small">{settings.business_address}</div>}
-          {phones && <div className="inv-small">☎ {phones}</div>}
+          {phones && <div className="inv-small">{TEL} {phones}</div>}
         </div>
         <div className="inv-date">
+          {labelNo > 0 && (
+            <>
+              <span className="inv-seq">
+                #{labelNo} / {labelCount}
+              </span>
+              <br />
+            </>
+          )}
           {new Date(order.created_at).toLocaleDateString("en-GB")}
           <br />
           {manifest.courier_name}
@@ -1160,7 +1357,7 @@ function InvoiceCell({
         {order.city ? `, ${order.city}` : ""} · {order.district}
       </div>
       <div className="inv-phone">
-        ☎ {[order.phone_number, order.phone_2].filter(Boolean).join(" / ")}
+        {TEL} {[order.phone_number, order.phone_2].filter(Boolean).join(" / ")}
       </div>
 
       {/* Item + money */}
@@ -1206,7 +1403,13 @@ function InvoiceCell({
 
       {/* Barcode */}
       <div className="inv-barcode">
-        <Barcode value={manifest.tracking_id} className="inv-barcode-svg" />
+        <div className="inv-barcode-box">
+          <Barcode
+            value={manifest.tracking_id}
+            className="inv-barcode-svg"
+            dpi={isLabel(layoutKey) ? THERMAL_DPI : undefined}
+          />
+        </div>
         <div className="inv-tracking">{manifest.tracking_id}</div>
       </div>
     </div>
