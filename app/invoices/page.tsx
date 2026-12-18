@@ -35,8 +35,11 @@ const LAYOUTS = {
   a4x8: { label: "8 per A4", hint: "Small · ≈ 105×74 mm each", perSheet: 8, paper: "A4", page: "A4", unit: "sheet" },
   a4x4: { label: "4 per A4", hint: "Quarter A4 · ≈ A6", perSheet: 4, paper: "A4", page: "A4", unit: "sheet" },
   a4x2: { label: "2 per A4", hint: "Half A4 · A5", perSheet: 2, paper: "A4", page: "A4", unit: "sheet" },
-  label6x4: { label: "6×4 label", hint: "4×6 in · thermal printer", perSheet: 1, paper: "6×4 inch", page: "4in 6in", unit: "label" },
+  // Thermal label rolls (XP-DT426B and similar 4-inch printers), one invoice per label.
+  label100x150: { label: "100×150 label", hint: "Thermal roll · big", perSheet: 1, paper: "100×150 mm", page: "100mm 150mm", unit: "label" },
+  label100x75: { label: "100×75 label", hint: "Thermal roll · small", perSheet: 1, paper: "100×75 mm", page: "100mm 75mm", unit: "label" },
 } as const;
+const isLabel = (key: LayoutKey) => key === "label100x150" || key === "label100x75";
 type LayoutKey = keyof typeof LAYOUTS;
 const LAYOUT_STORAGE_KEY = "invoice-layout";
 const DEFAULT_LAYOUT: LayoutKey = "a4x8";
@@ -44,6 +47,8 @@ const layoutListeners = new Set<() => void>();
 function readLayout(): LayoutKey {
   try {
     const saved = localStorage.getItem(LAYOUT_STORAGE_KEY);
+    // The old 4×6 in layout became the exact 100×150 mm roll size.
+    if (saved === "label6x4") return "label100x150";
     if (saved && saved in LAYOUTS) return saved as LayoutKey;
   } catch {
     // Storage blocked — fall back to the default.
@@ -644,9 +649,9 @@ export default function InvoicesPage() {
                 </label>
               ))}
             </div>
-            {layoutKey === "label6x4" && (
+            {isLabel(layoutKey) && (
               <p className="max-w-md text-xs font-semibold text-ink-soft">
-                For a thermal label printer: pick its 4×6 in / 100×150 mm paper in the print dialog and set scale to 100%.
+                For the thermal label printer: in the print dialog pick the label printer, paper size {layout.paper}, margins none, scale 100%.
               </p>
             )}
           </fieldset>
@@ -1004,7 +1009,7 @@ export default function InvoicesPage() {
               <div
                 data-layout={layoutKey}
                 className={`invoice-sheet mx-auto sm:[zoom:1] print:[zoom:1] ${
-                  layoutKey === "label6x4"
+                  isLabel(layoutKey)
                     ? "[zoom:.72] min-[350px]:[zoom:.82] min-[390px]:[zoom:.9]"
                     : "[zoom:.35] min-[350px]:[zoom:.4] min-[390px]:[zoom:.44] min-[430px]:[zoom:.48]"
                 }`}

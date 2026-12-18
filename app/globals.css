@@ -362,19 +362,31 @@ body {
   grid-template-columns: 1fr;
   grid-template-rows: repeat(2, 1fr);
 }
-/* 6 × 4 inch shipping label (101.6 × 152.4 mm), one per page — the standard
-   thermal-label size. No cut lines: the label is already its own piece. */
-.invoice-sheet[data-layout="label6x4"] {
-  --s: 1.55;
-  width: 4in;
-  height: 6in;
+/* Thermal label rolls, one invoice per label, sized to the paper exactly.
+   No cut lines: each label is already its own piece. 100×75 mm is about the
+   same as an 8-per-A4 cell, so it keeps the base scale. */
+.invoice-sheet[data-layout="label100x150"],
+.invoice-sheet[data-layout="label100x75"] {
+  width: 100mm;
+  height: 150mm;
   padding: 0;
   grid-template-columns: 1fr;
   grid-template-rows: 1fr;
 }
-.invoice-sheet[data-layout="label6x4"] .invoice-cell {
+.invoice-sheet[data-layout="label100x150"] {
+  --s: 1.55;
+}
+.invoice-sheet[data-layout="label100x75"] {
+  --s: 1;
+  height: 75mm;
+}
+.invoice-sheet[data-layout="label100x150"] .invoice-cell {
   border: none;
   padding: 5mm;
+}
+.invoice-sheet[data-layout="label100x75"] .invoice-cell {
+  border: none;
+  padding: 3mm 3.5mm;
 }
 
 .invoice-cell {
@@ -524,7 +536,7 @@ body {
 }
 
 @media print {
-  /* Page size comes from the invoice printer's chosen layout (A4 or 6×4),
+  /* Page size comes from the invoice printer's chosen layout (A4 or a label roll),
      injected next to the sheets. */
   @page {
     margin: 0;
