@@ -695,8 +695,17 @@ export default function InvoicesPage() {
             {isLabel(layoutKey) && (
               <>
                 <p className="max-w-md text-xs font-semibold text-ink-soft">
-                  For the thermal label printer: in the print dialog pick the label printer, paper size {layout.paper}, margins none, scale 100%.
+                  For the thermal label printer: in the print dialog pick the label printer, paper size {layout.paper}, margins none, scale 100%, headers and footers off.
                 </p>
+                {layoutKey === "label75x50" && (
+                  <p className="max-w-md text-xs font-semibold text-ink-soft">
+                    {/* Windows Chrome lists only paper sizes the printer driver knows; without one it
+                        keeps the driver's 100×150, and each 75×50 invoice runs over 3 labels. */}
+                    On Windows, if 75×50 isn&apos;t in the Paper size list, add it first: Xprinter →{" "}
+                    <b className="text-ink">Printing preferences → Page Setup → New</b>, 75 mm wide × 50 mm high, and
+                    select it. Otherwise Chrome prints on 100×150 and each invoice spreads over 3 labels.
+                  </p>
+                )}
                 <OneClickPrintGuide paper={layout.paper} />
               </>
             )}
