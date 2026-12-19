@@ -1,7 +1,7 @@
 "use client";
 
 // Batch invoice printing: pick a day or range, get every booked order as printable
-// sheets — 8, 4 or 2 per A4, or one per 100×150 / 100×75 mm thermal label — each with the
+// sheets — 8, 4 or 2 per A4, or one per 100×150 / 75×50 mm thermal label — each with the
 // business block, customer block, item, COD breakdown and a scannable Code-128 barcode of the courier tracking ID.
 // Browser print → save the whole batch as one PDF or send straight to paper.
 //
@@ -37,9 +37,9 @@ const LAYOUTS = {
   a4x2: { label: "2 per A4", hint: "Half A4 · A5", perSheet: 2, paper: "A4", page: "A4", unit: "sheet" },
   // Thermal label rolls (XP-DT426B and similar 4-inch printers), one invoice per label.
   label100x150: { label: "100×150 label", hint: "Thermal roll · big", perSheet: 1, paper: "100×150 mm", page: "100mm 150mm", unit: "label" },
-  label100x75: { label: "100×75 label", hint: "Thermal roll · small", perSheet: 1, paper: "100×75 mm", page: "100mm 75mm", unit: "label" },
+  label75x50: { label: "75×50 label", hint: "Thermal roll · small", perSheet: 1, paper: "75×50 mm", page: "75mm 50mm", unit: "label" },
 } as const;
-const isLabel = (key: LayoutKey) => key === "label100x150" || key === "label100x75";
+const isLabel = (key: LayoutKey) => key === "label100x150" || key === "label75x50";
 // Thermal label printers (the XP-DT426B included) print 203 dots per inch; the
 // barcode snaps its bars to that grid on label layouts.
 const THERMAL_DPI = 203;
@@ -55,6 +55,8 @@ function readLayout(): LayoutKey {
     const saved = localStorage.getItem(LAYOUT_STORAGE_KEY);
     // The old 4×6 in layout became the exact 100×150 mm roll size.
     if (saved === "label6x4") return "label100x150";
+    // The small roll changed from 100×75 to 75×50 mm.
+    if (saved === "label100x75") return "label75x50";
     if (saved && saved in LAYOUTS) return saved as LayoutKey;
   } catch {
     // Storage blocked — fall back to the default.
