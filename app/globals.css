@@ -375,9 +375,9 @@ body {
 .invoice-sheet[data-layout="label100x150"] {
   --s: 1.55;
 }
-/* 75×50 mm is about half an 8-per-A4 cell, so the type runs smaller. */
+/* 75×50 mm: its own compact layout (see the label75x50 block below). */
 .invoice-sheet[data-layout="label75x50"] {
-  --s: 0.72;
+  --s: 1;
   width: 75mm;
   height: 50mm;
 }
@@ -389,11 +389,138 @@ body {
   border: none;
   padding: 2mm 2.5mm;
 }
-/* The barcode keeps the full width and a fixed height rather than shrinking
-   with the type: its bars must stay at least 2 printer dots wide to scan. */
-.invoice-sheet[data-layout="label75x50"] .inv-barcode-box {
+/* 75×50 label. The receiver, phone and COD total are what the courier and the
+   packer read, so they get the size; the sender's details sit in one strip at
+   the top and the prices in a column beside the address. Sizes are still
+   base × --s so a long address shrinks the invoice to fit. */
+.invoice-sheet[data-layout="label75x50"] .invoice-cell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 27mm;
+  grid-template-rows: auto auto auto auto auto auto 1fr;
+  grid-template-areas:
+    "head  head"
+    "rule  rule"
+    "to    money"
+    "cust  money"
+    "addr  money"
+    "phone phone"
+    "bar   bar";
+  column-gap: 2.5mm;
+  font-size: calc(7pt * var(--s));
+  line-height: 1.15;
+}
+[data-layout="label75x50"] .inv-head {
+  grid-area: head;
+  gap: 2mm;
+}
+[data-layout="label75x50"] .inv-biz {
+  font-size: calc(8.5pt * var(--s));
+  line-height: 1.1;
+}
+[data-layout="label75x50"] .inv-biz-phone {
+  font-family: var(--font-body);
+  font-size: calc(7.5pt * var(--s));
+  font-weight: 700;
+}
+[data-layout="label75x50"] .inv-small {
+  font-size: calc(6.5pt * var(--s));
+}
+[data-layout="label75x50"] .inv-date {
+  font-size: calc(6.5pt * var(--s));
+}
+[data-layout="label75x50"] .inv-seq {
+  font-size: calc(8.5pt * var(--s));
+}
+[data-layout="label75x50"] .inv-rule {
+  grid-area: rule;
+  border-top-width: 0.3mm;
+  margin: 1mm 0;
+}
+[data-layout="label75x50"] .inv-to {
+  grid-area: to;
+  font-size: calc(5.5pt * var(--s));
+}
+[data-layout="label75x50"] .inv-cust {
+  grid-area: cust;
+  font-size: calc(11.5pt * var(--s));
+  line-height: 1.1;
+}
+[data-layout="label75x50"] .inv-addr {
+  grid-area: addr;
+  font-size: calc(9pt * var(--s));
+  font-weight: 600;
+  margin-top: 0.4mm;
+}
+[data-layout="label75x50"] .inv-phone {
+  grid-area: phone;
+  font-size: calc(10.5pt * var(--s));
+  font-weight: 800;
+  margin-top: 0.8mm;
+}
+[data-layout="label75x50"] .inv-money {
+  grid-area: money;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 0.8mm;
+  margin-top: 0;
+}
+[data-layout="label75x50"] .inv-item {
+  font-size: calc(6.5pt * var(--s));
+  max-width: none;
+}
+[data-layout="label75x50"] .inv-table {
   width: 100%;
-  height: 7mm;
+  font-size: calc(6.5pt * var(--s));
+}
+[data-layout="label75x50"] .inv-table td:first-child {
+  overflow-wrap: anywhere;
+}
+[data-layout="label75x50"] .inv-table td:last-child {
+  padding-left: 1.5mm;
+  white-space: nowrap;
+  vertical-align: top;
+}
+/* COD total: its own box, the biggest number on the label. */
+.inv-cod {
+  border: 0.5mm solid #000;
+  border-radius: 1mm;
+  padding: 0.6mm 1mm 0.8mm;
+  text-align: center;
+}
+.inv-cod-label {
+  font-size: calc(5.5pt * var(--s));
+  font-weight: 800;
+  letter-spacing: 0.1em;
+}
+.inv-cod-amount {
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: calc(11.5pt * var(--s));
+  line-height: 1.05;
+  white-space: nowrap;
+}
+/* The barcode does not shrink with --s: at 48 mm its bars are 2 printer dots
+   wide, which still scans, and it no longer dominates the label. */
+[data-layout="label75x50"] .inv-barcode {
+  grid-area: bar;
+  align-self: end;
+  margin-top: 1mm;
+}
+.invoice-sheet[data-layout="label75x50"] .inv-barcode-box {
+  width: 48mm;
+  height: 6mm;
+}
+[data-layout="label75x50"] .inv-tracking {
+  font-size: calc(7pt * var(--s));
+  font-weight: 700;
+  line-height: 1.2;
+  margin-top: 0.3mm;
+}
+.inv-tracking-extra {
+  font-family: var(--font-body);
+  letter-spacing: 0;
+  font-weight: 600;
 }
 
 .invoice-cell {

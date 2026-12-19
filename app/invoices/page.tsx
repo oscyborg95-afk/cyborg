@@ -1287,6 +1287,13 @@ function InvoiceCell({
   const phones = [settings.business_phone_1, settings.business_phone_2]
     .filter(Boolean)
     .join(" / ");
+  // The 75×50 label is too small for the full layout: it drops the courier
+  // and order number from the header (they move under the barcode), puts the
+  // prices in a column beside the address and gives the COD total its own box,
+  // so the receiver, the phone and the money read at arm's length.
+  const compact = layoutKey === "label75x50";
+  // Line prices in the narrow 75×50 column drop the "Rs." (the total keeps it).
+  const price = compact ? (n: number) => Math.round(n).toLocaleString("en-LK") : rs;
   // A long address or many items can outgrow the cell, and overflow is clipped
   // from the bottom — where the barcode is. Shrink this one invoice's scale
   // (--s, set per layout in globals.css) until it fits. Re-fit on resize too,
@@ -1299,7 +1306,9 @@ function InvoiceCell({
       el.style.removeProperty("--s");
       if (el.clientHeight === 0) return; // hidden — fit once it is shown
       let scale = parseFloat(getComputedStyle(el).getPropertyValue("--s")) || 1;
-      while (el.scrollHeight > el.clientHeight + 1 && scale > 0.6) {
+      const overflows = () =>
+        el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1;
+      while (overflows() && scale > 0.6) {
         scale = Math.round(scale * 94) / 100;
         el.style.setProperty("--s", String(scale));
       }
@@ -1323,11 +1332,21 @@ function InvoiceCell({
       )}
       {/* Sender */}
       <div className="inv-head">
-        <div>
-          <div className="inv-biz">{settings.business_name || "—"}</div>
-          {settings.business_address && <div className="inv-small">{settings.business_address}</div>}
-          {phones && <div className="inv-small">{TEL} {phones}</div>}
-        </div>
+        {compact ? (
+          <div>
+            <div className="inv-biz">
+              {settings.business_name || "—"}
+              {phones && <span className="inv-biz-phone"> {TEL} {phones}</span>}
+            </div>
+            {settings.business_address && <div className="inv-small">{settings.business_address}</div>}
+          </div>
+        ) : (
+          <div>
+            <div className="inv-biz">{settings.business_name || "—"}</div>
+            {settings.business_address && <div className="inv-small">{settings.business_address}</div>}
+            {phones && <div className="inv-small">{TEL} {phones}</div>}
+          </div>
+        )}
         <div className="inv-date">
           {labelNo > 0 && (
             <>
@@ -1338,9 +1357,13 @@ function InvoiceCell({
             </>
           )}
           {new Date(order.created_at).toLocaleDateString("en-GB")}
-          <br />
-          {manifest.courier_name}
-          {order.order_no && (
+          {!compact && (
+            <>
+              <br />
+              {manifest.courier_name}
+            </>
+          )}
+          {!compact && order.order_no && (
             <>
               <br />
               {order.order_no}
@@ -1376,31 +1399,39 @@ function InvoiceCell({
                     {item.qty > 1 ? `${item.qty}× ` : ""}
                     {item.name}
                   </td>
-                  <td>{rs(item.qty * item.price)}</td>
+                  <td>{price(item.qty * item.price)}</td>
                 </tr>
               ))
             ) : (
               <tr>
                 <td>Item</td>
-                <td>{rs(order.product_price)}</td>
+                <td>{price(order.product_price)}</td>
               </tr>
             )}
             <tr>
               <td>Delivery</td>
-              <td>{rs(order.shipping_fee)}</td>
+              <td>{price(order.shipping_fee)}</td>
             </tr>
             {order.discount > 0 && (
               <tr>
                 <td>Discount</td>
-                <td>-{rs(order.discount)}</td>
+                <td>-{price(order.discount)}</td>
               </tr>
             )}
-            <tr className="inv-total">
-              <td>COD TOTAL</td>
-              <td>{rs(order.total_cod)}</td>
-            </tr>
+            {!compact && (
+              <tr className="inv-total">
+                <td>COD TOTAL</td>
+                <td>{rs(order.total_cod)}</td>
+              </tr>
+            )}
           </tbody>
         </table>
+        {compact && (
+          <div className="inv-cod">
+            <div className="inv-cod-label">COD TOTAL</div>
+            <div className="inv-cod-amount">{rs(order.total_cod)}</div>
+          </div>
+        )}
       </div>
 
       {/* Barcode */}
@@ -1412,7 +1443,15 @@ function InvoiceCell({
             dpi={isLabel(layoutKey) ? THERMAL_DPI : undefined}
           />
         </div>
-        <div className="inv-tracking">{manifest.tracking_id}</div>
+        <div className="inv-tracking">
+          {manifest.tracking_id}
+          {compact && (manifest.courier_name || order.order_no) && (
+            <span className="inv-tracking-extra">
+              {" · "}
+              {[manifest.courier_name, order.order_no].filter(Boolean).join(" · ")}
+            </span>
+          )}
+        </div>
       </div>
     </div>
   );
