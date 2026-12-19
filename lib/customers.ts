@@ -3,7 +3,7 @@ import {
   listCustomerAlerts,
   listCustomerOrders,
   listManifests,
-  listAllOrders,
+  listAllOrdersForCustomers,
   listTrackingEventsForOrders,
   getChatStateByPhoneKey,
 } from "./db";
@@ -81,7 +81,7 @@ function summarize(
 export async function listCustomerSummaries(): Promise<CustomerSummary[]> {
   const [profiles, orders, states, chats] = await Promise.all([
     listCustomerProfiles(),
-    listAllOrders(),
+    listAllOrdersForCustomers(),
     listChatStates(),
     workerFetch<WaChat[]>("/chats").catch(() => []),
   ]);

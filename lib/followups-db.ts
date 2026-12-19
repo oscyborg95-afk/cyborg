@@ -6,8 +6,8 @@
 // otherwise, so the dashboard still works before the database is provisioned.
 
 import { randomUUID } from "crypto";
-import { queryDatabase, usingSupabase } from "./db";
-import { markSchemaCurrent, schemaIsCurrent } from "./schema-once";
+import { queryDatabase, usingSupabase } from "./db.ts";
+import { markSchemaCurrent, schemaIsCurrent } from "./schema-once.ts";
 import { requireTenantSession } from "./tenant-context.ts";
 import type {
   ChatStateValue,
@@ -15,7 +15,7 @@ import type {
   FollowUpSend,
   FollowUpSequence,
   FollowUpSettings,
-} from "./types";
+} from "./types.ts";
 
 const g = globalThis as unknown as {
   __followUpSchemaReady?: Set<string>;
@@ -310,6 +310,13 @@ export async function listEnrollments(
 }
 
 export async function getActiveEnrollmentKeys(): Promise<Set<string>> {
+  if (usingSupabase) {
+    await ensureFollowUpSchema();
+    const { rows } = await queryDatabase<{ phone_key: string }>(
+      "select phone_key from follow_up_enrollments where status='active' limit 1000"
+    );
+    return new Set(rows.map((r) => r.phone_key));
+  }
   const active = await listEnrollments("active", 1000);
   return new Set(active.map((e) => e.phone_key));
 }

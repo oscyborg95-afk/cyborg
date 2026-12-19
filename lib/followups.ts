@@ -13,11 +13,16 @@
 
 import {
   getCustomerProfile,
-  listCustomerProfiles,
+  getCustomerProfilesByKeys,
   recordCustomerEvent,
   updateCustomerProfile,
-} from "./crm-db";
-import { getSettings, listChatStates, listAllOrders } from "./db";
+} from "./crm-db.ts";
+import {
+  getSettings,
+  listChatStatesByPhoneKeys,
+  listChatStatesForFollowUps,
+  listOrderedPhoneKeys,
+} from "./db.ts";
 import {
   FOLLOW_UP_TRIGGER_STATES,
   STOP_REASON_LABELS,
@@ -31,7 +36,7 @@ import {
   stopReasonFor,
   type EnrollmentCandidate,
   type StopReason,
-} from "./followup-policy";
+} from "./followup-policy.ts";
 import {
   claimDueEnrollments,
   enrollLead,
@@ -42,12 +47,12 @@ import {
   recordFollowUpSend,
   stopActiveEnrollmentFor,
   stopEnrollment,
-} from "./followups-db";
-import { chatIdToPhone, phoneToChatId } from "./phone";
-import { phoneKey } from "./risk";
+} from "./followups-db.ts";
+import { chatIdToPhone, phoneToChatId } from "./phone.ts";
+import { phoneKey } from "./risk.ts";
 import { getTenantSession } from "./tenant-context.ts";
-import { sendTypingState, sendWhatsAppMessage } from "./wa";
-import type { CustomerProfile } from "./types";
+import { sendTypingState, sendWhatsAppMessage } from "./wa.ts";
+import type { CustomerProfile, FollowUpSettings } from "./types.ts";
 
 // Marked on the customer profile, so an opt-out survives every future sequence
 // and is visible to the operator in the customer drawer.
@@ -97,33 +102,39 @@ async function sweep(options: { maxSends?: number }): Promise<FollowUpSweepResul
   const settings = await getFollowUpSettings();
   if (!settings.enabled) return { ...EMPTY, skipped: "disabled" };
 
-  const enrolled = await enrollColdLeads();
-  const dispatched = await dispatchDue(options.maxSends ?? 1);
+  const enrolled = await enrollColdLeads(settings);
+  const dispatched = await dispatchDue(settings, options.maxSends ?? 1);
   return { ...dispatched, enrolled };
 }
 
-async function enrollColdLeads(): Promise<number> {
-  const settings = await getFollowUpSettings();
-  const [states, profiles, orders, activeKeys] = await Promise.all([
-    listChatStates(),
-    listCustomerProfiles(),
-    listAllOrders(),
+async function enrollColdLeads(settings: FollowUpSettings): Promise<number> {
+  const enabledStates = FOLLOW_UP_TRIGGER_STATES.filter((state) =>
+    Boolean(sequenceFor(settings, state))
+  );
+  if (enabledStates.length === 0) return 0;
+
+  const [states, activeKeys] = await Promise.all([
+    listChatStatesForFollowUps(enabledStates),
     getActiveEnrollmentKeys(),
   ]);
-  const profileByKey = new Map(profiles.map((p) => [p.phone_key, p]));
-  // Anyone who has ever ordered is out of scope for a "you never replied"
-  // chase, including the second number on the order.
-  const ordered = new Set<string>();
-  for (const order of orders) {
-    ordered.add(phoneKey(order.phone_number));
-    if (order.phone_2) ordered.add(phoneKey(order.phone_2));
-  }
+  const candidateStates = states.filter((state) => {
+    const key = phoneKey(state.phone_number);
+    return key.length === 9 && !activeKeys.has(key);
+  });
+  if (candidateStates.length === 0) return 0;
+
+  const candidateKeys = [...new Set(candidateStates.map((s) => phoneKey(s.phone_number)))];
+  // Scope profile and order checks strictly to un-enrolled candidate phone keys
+  // instead of reading the entire orders and customer_profiles tables every 2.5m.
+  const [profileByKey, ordered] = await Promise.all([
+    getCustomerProfilesByKeys(candidateKeys),
+    listOrderedPhoneKeys(candidateKeys),
+  ]);
 
   let enrolled = 0;
-  for (const state of states) {
-    if (!FOLLOW_UP_TRIGGER_STATES.includes(state.state)) continue;
+  for (const state of candidateStates) {
     const key = phoneKey(state.phone_number);
-    if (key.length < 9 || activeKeys.has(key) || ordered.has(key)) continue;
+    if (ordered.has(key)) continue;
 
     const profile = profileByKey.get(key) ?? null;
     if (profile && (!profile.ai_enabled || optedOut(profile))) continue;
@@ -151,8 +162,10 @@ async function enrollColdLeads(): Promise<number> {
   return enrolled;
 }
 
-async function dispatchDue(maxSends: number): Promise<FollowUpSweepResult> {
-  const settings = await getFollowUpSettings();
+async function dispatchDue(
+  settings: FollowUpSettings,
+  maxSends: number
+): Promise<FollowUpSweepResult> {
   const now = new Date();
 
   const pace = await getSendPace();
@@ -165,15 +178,13 @@ async function dispatchDue(maxSends: number): Promise<FollowUpSweepResult> {
   const candidates = await claimDueEnrollments(budget + 4);
   if (candidates.length === 0) return { ...EMPTY, sent_24h: pace.sent_24h };
 
-  const business = await getSettings().then((s) => s.business_name).catch(() => "");
-  const states = await listChatStates();
-  const stateByKey = new Map(states.map((s) => [phoneKey(s.phone_number), s.state]));
-  const orders = await listAllOrders();
-  const orderedKeys = new Set<string>();
-  for (const order of orders) {
-    orderedKeys.add(phoneKey(order.phone_number));
-    if (order.phone_2) orderedKeys.add(phoneKey(order.phone_2));
-  }
+  const candidateKeys = [...new Set(candidates.map((c) => c.phone_key))];
+  const [business, stateByKey, orderedKeys, profileByKey] = await Promise.all([
+    getSettings().then((s) => s.business_name).catch(() => ""),
+    listChatStatesByPhoneKeys(candidateKeys),
+    listOrderedPhoneKeys(candidateKeys),
+    getCustomerProfilesByKeys(candidateKeys),
+  ]);
 
   let sent = 0;
   let stopped = 0;
@@ -182,7 +193,7 @@ async function dispatchDue(maxSends: number): Promise<FollowUpSweepResult> {
   for (const enrollment of candidates) {
     if (sent >= budget) break;
 
-    const profile = await getCustomerProfile(enrollment.phone_key);
+    const profile = profileByKey.get(enrollment.phone_key) ?? null;
     const reason: StopReason | null = stopReasonFor({
       baseline_inbound_at: enrollment.baseline_inbound_at,
       enrolled_at: enrollment.enrolled_at,

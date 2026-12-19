@@ -10,7 +10,7 @@ import { Flame } from "./components/ui";
 // poller, it only polls while the tab is visible, and it relies on the
 // `metrics:refresh` event for instant updates after a dispatch (the event
 // carries the workspace's freshly fetched metrics, so no second request).
-const POLL_MS = 5 * 60_000;
+const POLL_MS = 10 * 60_000;
 const listeners = new Set<(m: Metrics) => void>();
 let latest: Metrics | null = null;
 let fetchedAt = 0;

@@ -13,9 +13,30 @@ type Queryable = {
 
 let markTableExists = false;
 
-function fingerprintOf(source: (...args: never[]) => unknown): string {
-  return createHash("sha256").update(source.toString()).digest("hex").slice(0, 32);
+// Hash only the normalized SQL DDL/DML statements inside `source`, never JS
+// variable names or outer formatting. Next.js minifies each route bundle
+// independently (`async function a(e)` in one chunk vs `async function c(t)` in
+// another), so hashing raw `source.toString()` caused route chunks to overwrite
+// each other's fingerprints and re-run 30+ DDL statements (reloading PostgREST's
+// schema cache) on every cold start.
+export function schemaFingerprint(source: (...args: never[]) => unknown): string {
+  const raw = source.toString();
+  const literals = [...raw.matchAll(/(["'`])(?:\\.|(?!\1)[\s\S])*\1/g)]
+    .map((m) =>
+      m[0]
+        .slice(1, -1)
+        .replace(/\\n/g, "\n")
+        .replace(/--[^\n]*/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase()
+    )
+    .filter((s) => /^(create|alter|insert|update|drop)\b/.test(s));
+  const canonical = literals.length > 0 ? literals.join("\n;\n") : raw.replace(/\s+/g, " ").trim();
+  return createHash("sha256").update(canonical).digest("hex").slice(0, 32);
 }
+
+const fingerprintOf = schemaFingerprint;
 
 export async function schemaIsCurrent(
   db: Queryable,

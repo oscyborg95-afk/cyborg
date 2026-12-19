@@ -1,6 +1,7 @@
 import {
   enqueueOwnerDigest,
   getSettings,
+  hasTrackingNotificationByDedupeKey,
   listAttemptsForDigestDate,
   listUndatedOpenAttempts,
   skipSupersededReminders,
@@ -116,6 +117,11 @@ export async function queueOwnerDigest(
   kind: DigestKind,
   now = new Date()
 ): Promise<{ queued: boolean; parcels: number; reason?: string }> {
+  const dedupeKey = `owner:${kind}_digest:${colomboDate(now)}`;
+  if (await hasTrackingNotificationByDedupeKey(dedupeKey)) {
+    return { queued: false, parcels: 0, reason: "Already queued today" };
+  }
+
   const settings = await getSettings();
   const ownerPhone = settings.business_phone_1.trim();
   if (!ownerPhone) return { queued: false, parcels: 0, reason: "No owner phone configured" };
@@ -138,7 +144,7 @@ export async function queueOwnerDigest(
     chat_id: phoneToChatId(ownerPhone),
     body,
     notification_type: `owner_${kind}_digest`,
-    dedupe_key: `owner:${kind}_digest:${colomboDate(now)}`,
+    dedupe_key: dedupeKey,
   });
   return { queued, parcels: dated.length + undated.length };
 }

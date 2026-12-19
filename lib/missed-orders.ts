@@ -16,6 +16,7 @@ import {
   MODEL_VERDICTS,
   needsSecondLook,
   parseModelReads,
+  phoneKeysIn,
   secondLookOrder,
   SHOWN_VERDICTS,
   WINDOW_MS,
@@ -134,11 +135,12 @@ interface SavedCheck {
   readTs: number;
   checkedTs: number;
   verdict: string;
+  sentPhone: boolean;
 }
 
 async function loadCandidates(now: number): Promise<{ candidates: Candidate[]; saved: Map<string, SavedCheck> }> {
   const from = now - WINDOW_MS;
-  const [chats, inbound, orders, shipped, checks] = await Promise.all([
+  const [chats, checks] = await Promise.all([
     queryDatabase<{ jid: string; name: string; last_ts: string; phone: string | null }>(
       `select c.jid, c.name, c.last_ts,
               case when c.jid like '%@lid' then split_part(trim(both '"' from a.data), ':', 1)
@@ -149,46 +151,107 @@ async function loadCandidates(now: number): Promise<{ candidates: Candidate[]; s
         where c.last_ts > $1 and (c.jid like '%@lid' or c.jid like '%@s.whatsapp.net')`,
       [from]
     ),
+    queryDatabase<{
+      customer_key: string;
+      read_ts: string;
+      cleared_ts: string;
+      checked_ts: string;
+      verdict: string;
+      sent_phone: boolean;
+    }>(
+      "select customer_key, read_ts, cleared_ts, checked_ts, verdict, sent_phone from missed_order_checks"
+    ),
+  ]);
+
+  const saved = new Map(
+    checks.rows.map((r) => [
+      r.customer_key,
+      {
+        readTs: Number(r.read_ts),
+        checkedTs: Number(r.checked_ts),
+        verdict: r.verdict,
+        sentPhone: Boolean(r.sent_phone),
+      },
+    ])
+  );
+  const cleared = new Map(checks.rows.map((r) => [r.customer_key, Number(r.cleared_ts)]));
+
+  const normalizedChats = chats.rows.map((c) => ({
+    jid: c.jid,
+    name: c.name ?? "",
+    last_ts: Number(c.last_ts),
+    phone_key: (c.phone ?? "").replace(/\D/g, "").slice(-9),
+  }));
+
+  // Group chats by person key first so we skip downloading 14 days of messages
+  // and full order history for chats that were already read and double-checked.
+  const maxTsByPerson = new Map<string, number>();
+  for (const c of normalizedChats) {
+    const key = c.phone_key.length === 9 ? c.phone_key : c.jid;
+    maxTsByPerson.set(key, Math.max(maxTsByPerson.get(key) ?? 0, c.last_ts));
+  }
+
+  const pendingChats = normalizedChats.filter((c) => {
+    const key = c.phone_key.length === 9 ? c.phone_key : c.jid;
+    const personLastTs = maxTsByPerson.get(key) ?? c.last_ts;
+    const s = saved.get(key);
+    if (!s || s.readTs < personLastTs) return true;
+    return s.checkedTs < s.readTs && needsSecondLook(s.verdict, s.sentPhone);
+  });
+
+  if (pendingChats.length === 0) {
+    return { candidates: [], saved };
+  }
+
+  const pendingJids = [...new Set(pendingChats.map((c) => c.jid))];
+  const [inbound, shipped] = await Promise.all([
     queryDatabase<{ jid: string; ts: string; body: string }>(
       `select m.jid, m.ts, left(m.body, 600) as body
-         from wa_messages m join wa_chats c on c.jid = m.jid
-        where c.last_ts > $1 and m.ts > $1 and not m.from_me`,
-      [from]
-    ),
-    queryDatabase<{ phones: string[]; at: string }>(
-      `select array[right(regexp_replace(phone_number, '\\D', '', 'g'), 9),
-                    right(regexp_replace(coalesce(phone_2, ''), '\\D', '', 'g'), 9)] as phones,
-              created_at as at
-         from orders`
+         from wa_messages m
+        where m.jid = any($1::text[]) and m.ts > $2 and not m.from_me`,
+      [pendingJids, from]
     ),
     // Dispatching from the inbox stamps the chat itself, which catches an order
     // booked under a number that never appears in the chat.
     queryDatabase<{ chat_id: string; at: string }>(
-      "select chat_id, updated_at as at from chat_states where state = 'SHIPPED'"
-    ),
-    queryDatabase<{ customer_key: string; read_ts: string; cleared_ts: string; checked_ts: string; verdict: string }>(
-      "select customer_key, read_ts, cleared_ts, checked_ts, verdict from missed_order_checks"
+      "select chat_id, updated_at as at from chat_states where state = 'SHIPPED' and chat_id = any($1::text[])",
+      [pendingJids]
     ),
   ]);
+
+  const relevantPhones = [
+    ...new Set([
+      ...pendingChats.map((c) => c.phone_key).filter((k) => k.length === 9),
+      ...inbound.rows.flatMap((m) => phoneKeysIn(m.body)),
+    ]),
+  ];
+  const orders =
+    relevantPhones.length > 0
+      ? await queryDatabase<{ phone_key: string; at: string }>(
+          `select k as phone_key, max(o.created_at) as at
+             from orders o,
+                  lateral unnest(array[
+                    right(regexp_replace(o.phone_number, '\\D', '', 'g'), 9),
+                    right(regexp_replace(coalesce(o.phone_2, ''), '\\D', '', 'g'), 9)
+                  ]) as k
+            where k = any($1::text[])
+            group by k`,
+          [relevantPhones]
+        )
+      : { rows: [] };
+
   return {
     candidates: findCandidates({
-      chats: chats.rows.map((c) => ({
-        jid: c.jid,
-        name: c.name ?? "",
-        last_ts: Number(c.last_ts),
-        phone_key: (c.phone ?? "").replace(/\D/g, "").slice(-9),
-      })),
+      chats: pendingChats,
       inbound: inbound.rows.map((m) => ({ jid: m.jid, ts: Number(m.ts), body: m.body })),
       handled: [
-        ...orders.rows.map((o) => ({ phone_keys: o.phones, at: Date.parse(o.at) })),
+        ...orders.rows.map((o) => ({ phone_keys: [o.phone_key], at: Date.parse(o.at) })),
         ...shipped.rows.map((s) => ({ phone_keys: [], chat_id: s.chat_id, at: Date.parse(s.at) })),
       ],
-      cleared: new Map(checks.rows.map((r) => [r.customer_key, Number(r.cleared_ts)])),
+      cleared,
       now,
     }),
-    saved: new Map(
-      checks.rows.map((r) => [r.customer_key, { readTs: Number(r.read_ts), checkedTs: Number(r.checked_ts), verdict: r.verdict }])
-    ),
+    saved,
   };
 }
 
@@ -479,6 +542,28 @@ async function secondLook(
   };
   if (keys.length > 0) await Promise.all(Array.from({ length: CHECK_CONCURRENCY }, worker));
   return { checked, note };
+}
+
+export async function countAgreedMissedOrders(): Promise<number> {
+  if (!usingSupabase) return 0;
+  await ensureMissedOrderSchema();
+  const { rows } = await queryDatabase<{ count: number }>(
+    `select count(*)::int as count
+       from missed_order_checks c
+      where c.verdict = 'agreed'
+        and c.last_inbound_ts > $1 and c.last_inbound_ts > c.cleared_ts
+        and not exists (
+          select 1 from orders o
+           where o.created_at > to_timestamp(c.since_ts / 1000.0) + interval '1 second'
+             and (c.phone_keys ? right(regexp_replace(o.phone_number, '\\D', '', 'g'), 9)
+               or c.phone_keys ? right(regexp_replace(coalesce(o.phone_2, ''), '\\D', '', 'g'), 9)))
+        and not exists (
+          select 1 from chat_states s
+           where s.state = 'SHIPPED' and c.chat_ids ? s.chat_id
+             and s.updated_at > to_timestamp(c.since_ts / 1000.0) + interval '1 second')`,
+    [Date.now() - WINDOW_MS]
+  );
+  return Number(rows[0]?.count ?? 0);
 }
 
 export async function listMissedOrders(): Promise<{ items: MissedOrder[]; lastScan: string | null }> {

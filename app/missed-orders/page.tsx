@@ -75,7 +75,7 @@ export default function MissedOrdersPage() {
         read += data.read;
         checked += data.checked;
         setScan({ read, remaining: data.remaining, checked, toCheck: data.toCheck });
-        await load();
+        if (data.read > 0 || data.checked > 0) await load();
         if (data.stopped) {
           setScanNote(data.remaining > 0 ? `${data.stopped} ${data.remaining} chats left.` : data.stopped);
           break;

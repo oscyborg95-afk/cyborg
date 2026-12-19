@@ -56,7 +56,7 @@ export function ActionStrip({
   useEffect(() => {
     let alive = true;
     const tick = () => {
-      if (alive) void load();
+      if (alive && document.visibilityState === "visible") void load();
     };
     // The first fetch goes through the same timer path as the refreshes so no
     // state is set synchronously while the workspace is still rendering.

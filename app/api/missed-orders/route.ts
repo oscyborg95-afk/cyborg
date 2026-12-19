@@ -1,11 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
-import { clearMissedOrder, listMissedOrders, scanMissedOrders } from "@/lib/missed-orders";
+import { clearMissedOrder, countAgreedMissedOrders, listMissedOrders, scanMissedOrders } from "@/lib/missed-orders";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
+    if (req.nextUrl.searchParams.get("summary") === "1") {
+      return NextResponse.json({ agreedCount: await countAgreedMissedOrders() });
+    }
     return NextResponse.json(await listMissedOrders());
   } catch (err) {
     console.error("Missed orders load failed", err);

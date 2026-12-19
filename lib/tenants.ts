@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import { Pool, type PoolClient } from "pg";
+import { markSchemaCurrent, schemaIsCurrent } from "./schema-once.ts";
 
 const scrypt = promisify(scryptCallback);
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -58,30 +59,40 @@ async function passwordMatches(password: string, encoded: string): Promise<boole
 
 export async function ensureTenantRegistry(): Promise<void> {
   if (!adminPool) throw new Error("DATABASE_URL is required for multi-tenancy");
-  globalRegistry.__tenantRegistryReady ??= adminPool.query(`
-    create table if not exists public.app_tenants (
-      id uuid primary key,
-      slug varchar(48) not null unique,
-      name varchar(120) not null,
-      schema_name varchar(80) not null unique,
-      status varchar(16) not null default 'active',
-      created_at timestamptz not null default now()
-    );
-    create table if not exists public.app_users (
-      id uuid primary key,
-      email varchar(320) not null unique,
-      password_hash text not null,
-      created_at timestamptz not null default now()
-    );
-    create table if not exists public.app_tenant_memberships (
-      tenant_id uuid not null references public.app_tenants(id) on delete cascade,
-      user_id uuid not null references public.app_users(id) on delete cascade,
-      role varchar(16) not null default 'member',
-      primary key (tenant_id, user_id)
-    );
-  `).then(async () => {
+  globalRegistry.__tenantRegistryReady ??= (async () => {
+    const schemaDb = {
+      query: (text: string, values?: unknown[]) =>
+        adminPool.query(text, values).then((r) => ({ rows: r.rows as Record<string, unknown>[] })),
+    };
+    if (!(await schemaIsCurrent(schemaDb, "tenant-registry", ensureTenantRegistry))) {
+      await adminPool.query(`
+        create table if not exists public.app_tenants (
+          id uuid primary key,
+          slug varchar(48) not null unique,
+          name varchar(120) not null,
+          schema_name varchar(80) not null unique,
+          status varchar(16) not null default 'active',
+          created_at timestamptz not null default now()
+        );
+        create table if not exists public.app_users (
+          id uuid primary key,
+          email varchar(320) not null unique,
+          password_hash text not null,
+          created_at timestamptz not null default now()
+        );
+        create table if not exists public.app_tenant_memberships (
+          tenant_id uuid not null references public.app_tenants(id) on delete cascade,
+          user_id uuid not null references public.app_users(id) on delete cascade,
+          role varchar(16) not null default 'member',
+          primary key (tenant_id, user_id)
+        );
+      `);
+      await markSchemaCurrent(schemaDb, "tenant-registry", ensureTenantRegistry);
+    }
     const legacyPassword = process.env.APP_PASSWORD;
     if (!legacyPassword) return;
+    const existing = await adminPool.query("select id from public.app_tenants limit 1");
+    if (existing.rowCount) return;
     const client = await adminPool.connect();
     try {
       await client.query("begin");
@@ -112,7 +123,7 @@ export async function ensureTenantRegistry(): Promise<void> {
     } finally {
       client.release();
     }
-  }).then(() => undefined);
+  })();
   await globalRegistry.__tenantRegistryReady;
 }
 
@@ -206,7 +217,7 @@ export async function tenantSchemaForId(tenantId: string): Promise<string> {
   if (cached && cached.expiresAt > Date.now()) return cached.schema;
   const { rows } = await adminPool.query<{ schema_name: string }>("select schema_name from public.app_tenants where id=$1 and status='active'", [tenantId]);
   if (!rows[0]) throw new Error("Tenant is unavailable");
-  cache.set(`${tenantId}:system`, { schema: rows[0].schema_name, expiresAt: Date.now() + 30_000 });
+  cache.set(`${tenantId}:system`, { schema: rows[0].schema_name, expiresAt: Date.now() + 5 * 60_000 });
   return rows[0].schema_name;
 }
 
@@ -222,12 +233,12 @@ export async function authorizedTenantSchema(tenantId: string, userId: string): 
   if (cached && cached.expiresAt > Date.now()) return cached.schema;
   const { rows } = await adminPool.query<{ schema_name: string }>(
     `select t.schema_name from public.app_tenants t
-     join public.app_tenant_memberships m on m.tenant_id=t.id
-     where t.id=$1 and m.user_id=$2 and t.status='active'`,
+     join public.app_tenant_memberships m on m.user_id=$2 and m.tenant_id=t.id
+     where t.id=$1 and t.status='active'`,
     [tenantId, userId]
   );
   if (!rows[0]) throw new Error("Tenant membership is unavailable");
-  cache.set(cacheKey, { schema: rows[0].schema_name, expiresAt: Date.now() + 30_000 });
+  cache.set(cacheKey, { schema: rows[0].schema_name, expiresAt: Date.now() + 5 * 60_000 });
   return rows[0].schema_name;
 }
 

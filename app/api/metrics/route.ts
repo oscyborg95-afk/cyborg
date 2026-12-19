@@ -16,8 +16,9 @@ import { requireTenantSession } from "@/lib/tenant-context";
 // need every order, manifest and settlement event — the biggest read in the
 // app. Each instance keeps the last result per tenant and only re-reads when a
 // one-row version check says the data moved, the day rolled over, or it is
-// older than MAX_AGE_MS (time-relative figures such as "stale" drift slowly).
-const MAX_AGE_MS = 5 * 60_000;
+// older than MAX_AGE_MS. Keep MAX_AGE_MS well above LevelBadge's poll interval
+// so quiet polls hit the cache instead of forcing a full-table read every tick.
+const MAX_AGE_MS = 60 * 60_000;
 type CacheEntry = { key: string; at: number; metrics: Metrics };
 const g = globalThis as unknown as { __metricsCache?: Map<string, CacheEntry> };
 const cache = (g.__metricsCache ??= new Map());

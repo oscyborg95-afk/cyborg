@@ -352,11 +352,9 @@ export default function Workspace() {
 
   // People who said yes and were never booked (read by the evening scan).
   useEffect(() => {
-    fetch("/api/missed-orders", { cache: "no-store" })
-      .then((res) => (res.ok ? res.json() : { items: [] }))
-      .then((data: { items: Array<{ verdict: string }> }) =>
-        setMissedCount(data.items.filter((item) => item.verdict === "agreed").length)
-      )
+    fetch("/api/missed-orders?summary=1", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : { agreedCount: 0 }))
+      .then((data: { agreedCount?: number }) => setMissedCount(data.agreedCount ?? 0))
       .catch(() => {});
   }, []);
 
@@ -584,12 +582,17 @@ export default function Workspace() {
     loadSettings();
     loadMetrics();
 
-    // The socket keeps the UI instant when the worker is publicly reachable.
-    // Polling is the reliable fallback and also refreshes rotating QR codes.
-    const statusPoll = window.setInterval(loadWaStatus, 5_000);
     let historyReload: number | undefined;
     let disposed = false;
     let socket: Socket | null = null;
+    // The socket keeps the UI instant when the worker is publicly reachable.
+    // Poll every 5s only while visible and either the socket is down or we are
+    // waiting on a rotating QR code to link WhatsApp.
+    const statusPoll = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      if (socket?.connected && prevWaReadyRef.current === true) return;
+      void loadWaStatus();
+    }, 5_000);
     getWorkerConnection().then(({ token, tenantId }) => {
       if (disposed) return;
       socket = io(WORKER_URL, {
@@ -696,8 +699,12 @@ export default function Workspace() {
     const sync = setInterval(() => {
       if (document.visibilityState !== "visible") return;
       fetch("/api/track/sync", { method: "POST" })
-        .then((res) => {
-          if (res.ok) {
+        .then(async (res) => {
+          if (!res.ok) return;
+          const data = (await res.json().catch(() => null)) as
+            | { eventsAccepted?: number; alertsSent?: number }
+            | null;
+          if ((data?.eventsAccepted ?? 0) > 0 || (data?.alertsSent ?? 0) > 0) {
             loadOrders().catch(() => {});
             loadStates().catch(() => {});
             loadMetrics();

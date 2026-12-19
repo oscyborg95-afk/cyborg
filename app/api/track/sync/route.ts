@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import {
   getSettings,
+  listExistingDeliveryEventKeys,
   listInFlightTrackedOrders,
   updateManifestBranch,
   withExclusiveTrackingSync,
@@ -39,6 +40,7 @@ const SYNC_BUDGET_MS = (() => {
 
 export async function runTrackingSync(budgetMs = SYNC_BUDGET_MS) {
   const [inFlight, settings] = await Promise.all([listInFlightTrackedOrders(), getSettings()]);
+  const knownEventKeys = await listExistingDeliveryEventKeys(inFlight.map((t) => t.order.id));
   const deadline = Date.now() + budgetMs;
 
   let delivered = 0;
@@ -72,10 +74,12 @@ export async function runTrackingSync(budgetMs = SYNC_BUDGET_MS) {
           }
         }
         for (const [index, event] of events.entries()) {
+          if (knownEventKeys.has(event.eventKey)) continue;
           const result = await processDeliveryEvent(event, "poll", index === notificationIndex, {
             tracked,
             settings,
           });
+          knownEventKeys.add(event.eventKey);
           if (!result.duplicate) eventsAccepted++;
         }
         const latest = events.at(-1);

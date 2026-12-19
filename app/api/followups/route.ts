@@ -6,7 +6,7 @@ import {
   listRecentSends,
   updateFollowUpSettings,
 } from "@/lib/followups-db";
-import { listCustomerProfiles } from "@/lib/crm-db";
+import { getCustomerDisplayNamesByKeys } from "@/lib/crm-db";
 import { colomboDay } from "@/lib/followup-policy";
 import type { FollowUpSequence } from "@/lib/types";
 
@@ -16,14 +16,15 @@ const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export async function GET() {
   try {
-    const [settings, enrollments, sends, pace, profiles] = await Promise.all([
+    const [settings, enrollments, sends, pace] = await Promise.all([
       getFollowUpSettings(),
       listEnrollments(undefined, 200),
       listRecentSends(50),
       getSendPace(),
-      listCustomerProfiles(),
     ]);
-    const nameByKey = new Map(profiles.map((p) => [p.phone_key, p.display_name]));
+    const nameByKey = await getCustomerDisplayNamesByKeys(
+      enrollments.map((e) => e.phone_key)
+    );
     return NextResponse.json({
       settings,
       pace,

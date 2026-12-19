@@ -1,6 +1,6 @@
 import { randomUUID } from "crypto";
-import { queryDatabase, usingSupabase, withTransaction } from "./db";
-import { markSchemaCurrent, schemaIsCurrent } from "./schema-once";
+import { queryDatabase, usingSupabase, withTransaction } from "./db.ts";
+import { markSchemaCurrent, schemaIsCurrent } from "./schema-once.ts";
 import { requireTenantSession } from "./tenant-context.ts";
 import type {
   AttentionItem,
@@ -11,7 +11,7 @@ import type {
   CustomerEventKind,
   CustomerLanguage,
   CustomerProfile,
-} from "./types";
+} from "./types.ts";
 
 const g = globalThis as unknown as {
   __crmSchemaReady?: Set<string>;
@@ -286,6 +286,50 @@ export async function listCustomerProfiles(): Promise<CustomerProfile[]> {
   return [...memProfiles.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
 }
 
+export async function getCustomerProfilesByKeys(
+  phoneKeys: string[]
+): Promise<Map<string, CustomerProfile>> {
+  const keys = [...new Set(phoneKeys.filter((k) => k.length === 9))];
+  if (keys.length === 0) return new Map();
+  if (usingSupabase) {
+    await ensureCrmSchema();
+    const { rows } = await queryDatabase(
+      "select * from customer_profiles where phone_key = any($1::varchar[])",
+      [keys]
+    );
+    return new Map(
+      (rows as unknown as CustomerProfile[]).map((profile) => [profile.phone_key, profile])
+    );
+  }
+  const out = new Map<string, CustomerProfile>();
+  for (const key of keys) {
+    const found = memProfiles.get(key);
+    if (found) out.set(key, found);
+  }
+  return out;
+}
+
+export async function getCustomerDisplayNamesByKeys(
+  phoneKeys: string[]
+): Promise<Map<string, string>> {
+  const keys = [...new Set(phoneKeys.filter((k) => k.length === 9))];
+  if (keys.length === 0) return new Map();
+  if (usingSupabase) {
+    await ensureCrmSchema();
+    const { rows } = await queryDatabase<{ phone_key: string; display_name: string }>(
+      "select phone_key, display_name from customer_profiles where phone_key = any($1::varchar[]) and display_name <> ''",
+      [keys]
+    );
+    return new Map(rows.map((row) => [row.phone_key, row.display_name]));
+  }
+  const out = new Map<string, string>();
+  for (const key of keys) {
+    const name = memProfiles.get(key)?.display_name;
+    if (name) out.set(key, name);
+  }
+  return out;
+}
+
 export async function getCustomerProfile(phoneKey: string): Promise<CustomerProfile | null> {
   if (usingSupabase) {
     await ensureCrmSchema();
@@ -492,6 +536,34 @@ export async function reconcileDerivedAttention(
     resolved++;
   }
   return resolved;
+}
+
+export async function listActiveAttention(): Promise<AttentionItem[]> {
+  if (usingSupabase) {
+    await ensureCrmSchema();
+    const { rows } = await queryDatabase(
+      `select * from attention_items
+        where status = 'open'
+           or (status = 'snoozed' and snoozed_until is not null and snoozed_until <= now())
+        order by
+          case priority when 'urgent' then 0 when 'high' then 1 when 'medium' then 2 else 3 end,
+          updated_at desc`
+    );
+    return rows as unknown as AttentionItem[];
+  }
+  const now = Date.now();
+  return [...memAttention.values()]
+    .filter(
+      (item) =>
+        item.status === "open" ||
+        (item.status === "snoozed" &&
+          Boolean(item.snoozed_until) &&
+          new Date(item.snoozed_until!).getTime() <= now)
+    )
+    .sort((a, b) => {
+      const rank = { urgent: 0, high: 1, medium: 2, low: 3 };
+      return rank[a.priority] - rank[b.priority] || b.updated_at.localeCompare(a.updated_at);
+    });
 }
 
 export async function listAttention(status?: AttentionStatus): Promise<AttentionItem[]> {

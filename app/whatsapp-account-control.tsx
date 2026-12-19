@@ -36,10 +36,17 @@ export function WhatsAppAccountControl() {
   }, []);
 
   useEffect(() => {
-    const initialStatusTimer = window.setTimeout(loadStatus, 0);
-    const statusPoll = window.setInterval(loadStatus, 15_000);
     let disposed = false;
     let socket: Socket | null = null;
+    const initialStatusTimer = window.setTimeout(loadStatus, 0);
+    // When the live Socket.io connection is up, wa:status and disconnect push
+    // state transitions immediately; only poll as a fallback when hidden tabs
+    // return or the socket isn't connected.
+    const statusPoll = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      if (socket?.connected) return;
+      void loadStatus();
+    }, 15_000);
     getWorkerConnection().then(({ token, tenantId }) => {
       if (disposed) return;
       socket = io(WORKER_URL, {

@@ -612,10 +612,12 @@ export async function listAllOrdersForMetrics(): Promise<Order[]> {
   if (pool) {
     await ensureOrderNoSchema(pool);
     const { rows } = await pool.query(
-      `select id, sales_account_id, order_no, customer_name, phone_number, phone_2, city, city_id,
-              district, product_id, item_name, items, product_price, shipping_fee, discount,
-              total_cod, payment_method, bank_payment_status, replaces_order_id, order_status, remitted_at,
-              remittance_id, archived_at, created_at, '' as raw_address, '' as parsed_address
+      `select id, '' as sales_account_id, null::varchar as order_no, customer_name, phone_number,
+              '' as phone_2, '' as city, null::int as city_id, district, product_id, item_name,
+              items, product_price, shipping_fee, discount, total_cod, payment_method,
+              bank_payment_status, null::uuid as replaces_order_id, order_status, remitted_at,
+              null::uuid as remittance_id, null::timestamptz as archived_at, created_at,
+              '' as raw_address, '' as parsed_address
          from orders order by created_at desc`
     );
     return rows as Order[];
@@ -623,15 +625,65 @@ export async function listAllOrdersForMetrics(): Promise<Order[]> {
   return listAllOrders();
 }
 
+// Slim order projection for customer directory summaries: skips raw_address,
+// parsed_address, items JSONB, and other unused operational fields (~65% narrower).
+export async function listAllOrdersForCustomers(): Promise<Order[]> {
+  if (pool) {
+    await ensureOrderNoSchema(pool);
+    const { rows } = await pool.query(
+      `select id, sales_account_id, null::varchar as order_no, customer_name, phone_number, phone_2,
+              '' as raw_address, '' as parsed_address, '' as city, null::int as city_id, '' as district,
+              null::uuid as product_id, '' as item_name, null::jsonb as items,
+              product_price, shipping_fee, discount, total_cod, payment_method, bank_payment_status,
+              null::uuid as replaces_order_id, order_status, remitted_at, null::uuid as remittance_id,
+              archived_at, created_at
+         from orders order by created_at desc`
+    );
+    return rows as Order[];
+  }
+  return listAllOrders();
+}
+
+// Which of the given 9-digit phone keys have at least one order on file.
+// Used by the 2.5-minute follow-up ticker so it never downloads the whole
+// orders table just to build a Set of ordered phone keys.
+export async function listOrderedPhoneKeys(phoneKeys: string[]): Promise<Set<string>> {
+  const keys = [...new Set(phoneKeys.filter((k) => k.length === 9))];
+  if (keys.length === 0) return new Set();
+  if (pool) {
+    const { rows } = await pool.query(
+      `select distinct k
+         from orders o,
+              lateral unnest(array[
+                right(regexp_replace(coalesce(o.phone_number, ''), '\\D', '', 'g'), 9),
+                right(regexp_replace(coalesce(o.phone_2, ''), '\\D', '', 'g'), 9)
+              ]) as k
+        where k = any($1::text[])`,
+      [keys]
+    );
+    return new Set(rows.map((r) => String(r.k)));
+  }
+  const wanted = new Set(keys);
+  const found = new Set<string>();
+  for (const order of memOrders.values()) {
+    const k1 = order.phone_number.replace(/\D/g, "").slice(-9);
+    const k2 = (order.phone_2 ?? "").replace(/\D/g, "").slice(-9);
+    if (wanted.has(k1)) found.add(k1);
+    if (wanted.has(k2)) found.add(k2);
+  }
+  return found;
+}
+
 // Cheap change marker for the data behind /api/metrics: row counts plus the
-// newest xmin, which moves on every insert and update. One tiny row instead of
-// re-reading every order, manifest and settlement event to find nothing changed.
+// newest xmin on orders/settlement events, and count + latest created_at on
+// manifests (intermediate checkpoint updates touch shipping_manifests.xmin
+// every 10m without changing anything computeMetrics reads).
 export async function getMetricsDataVersion(): Promise<string | null> {
   if (!pool) return null;
   const { rows } = await pool.query(
     `select concat_ws('|',
        (select count(*) || ':' || coalesce(max(xmin::text::bigint), 0) from orders),
-       (select count(*) || ':' || coalesce(max(xmin::text::bigint), 0) from shipping_manifests),
+       (select count(*) || ':' || coalesce(extract(epoch from max(created_at))::bigint, 0) from shipping_manifests),
        (select count(*) || ':' || coalesce(max(xmin::text::bigint), 0) from tracking_events
          where outcome in ('delivered', 'returned'))
      ) as version`
@@ -1259,7 +1311,22 @@ export async function listInFlightTrackedOrders(): Promise<
     await ensureOrderNoSchema(pool);
     await ensureTrackingOpsSchema(pool);
     const { rows } = await pool.query(
-      `select o.*, row_to_json(m) as manifest
+      `select o.id, o.sales_account_id, o.order_no, o.customer_name, o.phone_number, o.phone_2,
+              '' as raw_address, '' as parsed_address, o.city, o.city_id, o.district,
+              o.product_id, o.item_name, null::jsonb as items, o.product_price, o.shipping_fee,
+              o.discount, o.total_cod, o.payment_method, o.bank_payment_status,
+              o.replaces_order_id, o.order_status, o.remitted_at, o.remittance_id,
+              o.archived_at, o.cancelled_at, o.cancel_reason, o.created_at,
+              json_build_object(
+                'id', m.id,
+                'order_id', m.order_id,
+                'courier_name', m.courier_name,
+                'tracking_id', m.tracking_id,
+                'pdf_label_url', null,
+                'last_checkpoint', null,
+                'courier_branch', m.courier_branch,
+                'created_at', m.created_at
+              ) as manifest
          from shipping_manifests m
          join orders o on o.id = m.order_id
         where o.order_status = 'booked' and o.archived_at is null
@@ -1282,6 +1349,27 @@ export async function listInFlightTrackedOrders(): Promise<
     }
   }
   return out;
+}
+
+// Known event keys for a set of in-flight orders so the 10-minute tracking
+// poller can skip historical courier checkpoints without opening a transaction
+// or re-reading the order and delivery attempt for every past checkpoint.
+export async function listExistingDeliveryEventKeys(orderIds: string[]): Promise<Set<string>> {
+  if (orderIds.length === 0) return new Set();
+  if (pool) {
+    await ensureTrackingOpsSchema(pool);
+    const { rows } = await pool.query(
+      "select event_key from delivery_events where order_id = any($1::uuid[])",
+      [orderIds]
+    );
+    return new Set(rows.map((row) => String(row.event_key)));
+  }
+  const ids = new Set(orderIds);
+  return new Set(
+    [...memDeliveryEvents.values()]
+      .filter((event) => ids.has(event.order_id))
+      .map((event) => event.event_key)
+  );
 }
 
 // Unbounded and ordered: the old `limit 500` had no ORDER BY, so past 500
@@ -1308,7 +1396,7 @@ export async function listManifests(orderIds?: string[]): Promise<ShippingManife
 export async function listManifestDispatches(): Promise<ShippingManifest[]> {
   if (pool) {
     const { rows } = await pool.query(
-      `select id, order_id, created_at, '' as courier_name, '' as tracking_id,
+      `select '' as id, order_id, created_at, '' as courier_name, '' as tracking_id,
               null as pdf_label_url, null as last_checkpoint
          from shipping_manifests order by created_at desc`
     );
@@ -1437,6 +1525,11 @@ async function ensureTrackingOpsSchema(db: Queryable): Promise<void> {
        on tracking_notification_jobs(webhook_event_id, recipient) where webhook_event_id is not null`
   );
   await db.query("create index if not exists idx_tracking_notification_due on tracking_notification_jobs(status, next_attempt_at)");
+  await db.query(
+    `create index if not exists idx_tracking_notification_claimable
+       on tracking_notification_jobs(next_attempt_at asc)
+       where status in ('pending', 'failed', 'processing') and attempts < 6`
+  );
   // Serves both the per-order message audit and the customer cooldown lookup.
   await db.query(
     "create index if not exists idx_tracking_notification_order on tracking_notification_jobs(order_id, notification_type, created_at desc)"
@@ -1494,9 +1587,29 @@ export async function ingestDeliveryEvent(input: {
   notifications: DeliveryNotificationInput[];
 }): Promise<{ duplicate: boolean; event_id: string; order_id: string; attempt_id: string }> {
   if (pool) {
+    await ensureTrackingOpsSchema(pool);
+    // Fast duplicate check outside a transaction: 99% of polled courier
+    // checkpoints already exist, so avoid opening a transaction, burning an
+    // XID, and re-fetching the full order + attempt row on every poll.
+    const existing = await pool.query(
+      `select e.id as event_id, e.order_id,
+              (select a.id from delivery_attempts a
+                where a.order_id = e.order_id and a.attempt_no = $2 limit 1) as attempt_id
+         from delivery_events e
+        where e.event_key = $1
+        limit 1`,
+      [input.event_key, input.attempt_no]
+    );
+    if (existing.rows[0]) {
+      return {
+        duplicate: true,
+        event_id: String(existing.rows[0].event_id),
+        order_id: String(existing.rows[0].order_id),
+        attempt_id: String(existing.rows[0].attempt_id ?? ""),
+      };
+    }
     return withTransaction(async (db) => {
       if (!db) throw new Error("Database unavailable");
-      await ensureTrackingOpsSchema(db);
       const tracked = await getTrackedOrderByWaybill(input.tracking_id, db);
       if (!tracked) throw new Error("Unknown waybill");
       const inserted = await db.query(
@@ -1511,18 +1624,19 @@ export async function ingestDeliveryEvent(input: {
           input.source, JSON.stringify(input.raw_payload),
         ]
       );
-      const existingAttempt = await db.query(
-        "select * from delivery_attempts where order_id=$1 and attempt_no=$2",
-        [tracked.order.id, input.attempt_no]
-      );
       if (!inserted.rows[0]) {
-        const event = await db.query("select id from delivery_events where event_key=$1", [input.event_key]);
-        const attempt = existingAttempt.rows[0];
+        const [event, existingAttempt] = await Promise.all([
+          db.query("select id from delivery_events where event_key=$1", [input.event_key]),
+          db.query("select id from delivery_attempts where order_id=$1 and attempt_no=$2", [
+            tracked.order.id,
+            input.attempt_no,
+          ]),
+        ]);
         return {
           duplicate: true,
           event_id: event.rows[0].id,
           order_id: tracked.order.id,
-          attempt_id: attempt?.id ?? "",
+          attempt_id: existingAttempt.rows[0]?.id ?? "",
         };
       }
 
@@ -2016,6 +2130,18 @@ function memDigestRow(attempt: DeliveryAttempt): OwnerDigestRow | null {
 // is NOT NULL, so it is filed under the first parcel it covers. The dedupe key
 // carries the real identity (one digest per kind per day), so a re-run — a
 // retried cron, a webhook-triggered drain — cannot send a second copy.
+export async function hasTrackingNotificationByDedupeKey(dedupeKey: string): Promise<boolean> {
+  if (pool) {
+    await ensureTrackingOpsSchema(pool);
+    const { rows } = await pool.query(
+      "select 1 from tracking_notification_jobs where dedupe_key = $1 limit 1",
+      [dedupeKey]
+    );
+    return rows.length > 0;
+  }
+  return [...memNotificationJobs.values()].some((job) => job.dedupe_key === dedupeKey);
+}
+
 export async function enqueueOwnerDigest(input: {
   order_id: string;
   chat_id: string;
@@ -2372,13 +2498,16 @@ export async function claimDueTrackingNotifications(
     const { rows } = await pool.query(
       `with due as (
          select id from tracking_notification_jobs
-          where ($2::text is null or dedupe_key like $2 || '%') and (
-            (status in ('pending','failed') and next_attempt_at <= now())
-            or (
-              status='processing' and
-              (claimed_at is null or claimed_at < now() - interval '10 minutes')
+          where status in ('pending','failed','processing')
+            and attempts < 6
+            and ($2::text is null or dedupe_key like $2 || '%')
+            and (
+              (status in ('pending','failed') and next_attempt_at <= now())
+              or (
+                status='processing' and
+                (claimed_at is null or claimed_at < now() - interval '10 minutes')
+              )
             )
-          ) and attempts < 6
           order by next_attempt_at asc limit $1 for update skip locked
        )
        update tracking_notification_jobs j set
@@ -2450,10 +2579,12 @@ export async function getTrackingHealth(): Promise<TrackingHealth> {
       ),
       pool.query(
         `with latest as (
-           select distinct on (e.order_id) e.* from courier_webhook_events e
-           order by e.order_id, e.received_at desc
+           select distinct on (e.order_id)
+                  e.id, e.order_id, e.tracking_id, e.checkpoint, e.status, e.attempt, e.received_at
+             from courier_webhook_events e
+            order by e.order_id, e.received_at desc
          )
-         select e.order_id, o.order_no, o.customer_name, o.phone_number,
+         select e.order_id, o.order_no, o.customer_name, o.phone_number, o.total_cod,
           e.tracking_id, e.checkpoint, e.status, e.attempt, e.received_at as occurred_at,
           (select case
              when bool_or(j.status='failed') then 'failed'
@@ -2649,7 +2780,10 @@ export async function listSettlementEvents(): Promise<TrackingEvent[]> {
   if (pool) {
     try {
       const { rows } = await pool.query(
-        `select * from tracking_events
+        `select '' as id, order_id,
+                case when outcome = 'returned' then checkpoint else '' end as checkpoint,
+                outcome, created_at
+           from tracking_events
           where outcome in ('delivered', 'returned')
           order by created_at asc`
       );
@@ -3420,6 +3554,47 @@ export async function listChatStates(): Promise<ChatState[]> {
     return rows as ChatState[];
   }
   return [...memChatStates.values()];
+}
+
+export async function listChatStatesForFollowUps(states: ChatStateValue[]): Promise<ChatState[]> {
+  if (states.length === 0) return [];
+  if (pool) {
+    const { rows } = await pool.query(
+      "select * from chat_states where state = any($1::varchar[]) order by updated_at desc limit 1000",
+      [states]
+    );
+    return rows as ChatState[];
+  }
+  const allowed = new Set(states);
+  return [...memChatStates.values()].filter((s) => allowed.has(s.state));
+}
+
+export async function listChatStatesByPhoneKeys(
+  phoneKeys: string[]
+): Promise<Map<string, ChatStateValue>> {
+  const keys = [...new Set(phoneKeys.filter((k) => k.length === 9))];
+  if (keys.length === 0) return new Map();
+  if (pool) {
+    const { rows } = await pool.query(
+      `select distinct on (k) k, state
+         from (
+           select right(regexp_replace(coalesce(phone_number, ''), '\\D', '', 'g'), 9) as k,
+                  state, updated_at
+             from chat_states
+         ) s
+        where k = any($1::text[])
+        order by k, updated_at desc`,
+      [keys]
+    );
+    return new Map(rows.map((r) => [String(r.k), r.state as ChatStateValue]));
+  }
+  const wanted = new Set(keys);
+  const out = new Map<string, ChatStateValue>();
+  for (const s of memChatStates.values()) {
+    const k = s.phone_number.replace(/\D/g, "").slice(-9);
+    if (wanted.has(k) && !out.has(k)) out.set(k, s.state);
+  }
+  return out;
 }
 
 // One customer's chat state by phone key — the agent used to read every

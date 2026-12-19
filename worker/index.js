@@ -830,10 +830,18 @@ const {
   isJidStatusBroadcast,
   proto,
 } = require("baileys");
+const NodeCacheModule = require("@cacheable/node-cache");
+const NodeCache = NodeCacheModule.default || NodeCacheModule;
 const pino = require("pino");
 const QRCode = require("qrcode");
 
 const logger = pino({ level: "warn" });
+
+// Baileys' default Signal key cache expires after 5 minutes, which forces this
+// dedicated single-tenant worker to re-download multi-KB Signal session and
+// LID-mapping JSON blobs from Supabase all day long. Keep active keys cached in
+// RAM for 6 hours instead (flushed on account logout/clear).
+const SIGNAL_KEY_CACHE_TTL_SECONDS = 6 * 60 * 60;
 
 // --- Store: Postgres when DATABASE_URL is set, otherwise in-memory ----------
 
@@ -857,42 +865,69 @@ const memChats = new Map(); // jid -> { name, unread, lastTs, lastMessage }
 const memMessages = new Map(); // jid -> Map(id -> msg)
 const memMedia = new Map(); // msgId -> { mime, data (base64) }
 
+// Bounded LRU-like set of already-persisted message IDs so Baileys' own-send
+// echoes and reconnect `append` / history-sync replays are absorbed in memory
+// without hitting Postgres for each duplicate message.
+const SEEN_MESSAGES_MAX = 10_000;
+const seenMessageIds = new Set();
+function rememberMessageId(id) {
+  if (!id) return;
+  if (seenMessageIds.has(id)) seenMessageIds.delete(id);
+  seenMessageIds.add(id);
+  while (seenMessageIds.size > SEEN_MESSAGES_MAX) {
+    const oldest = seenMessageIds.values().next().value;
+    seenMessageIds.delete(oldest);
+  }
+}
+
 async function ensureTables() {
   if (!pool) return;
-  await pool.query(`
-    create table if not exists wa_auth (
-      id   text primary key,
-      data text not null
-    );
-    create table if not exists wa_chats (
-      jid          text primary key,
-      name         text not null default '',
-      unread       int not null default 0,
-      last_ts      bigint not null default 0,
-      last_message text not null default ''
-    );
-    create table if not exists wa_messages (
-      id      text primary key,
-      jid     text not null,
-      body    text not null,
-      from_me boolean not null,
-      ts      bigint not null,
-      sender  text not null default ''
-    );
-    alter table wa_messages add column if not exists status int not null default 0;
-    alter table wa_messages add column if not exists media text not null default '';
-    create index if not exists idx_wa_messages_jid_ts on wa_messages(jid, ts);
-    create index if not exists idx_wa_chats_last_ts on wa_chats(last_ts desc);
-    create table if not exists wa_media (
-      id   text primary key,
-      mime text not null,
-      data text not null,
-      ts   bigint not null
-    );
-  `);
+  const check = await pool.query(
+    `select
+       to_regclass('wa_auth') is not null and
+       to_regclass('wa_chats') is not null and
+       to_regclass('wa_messages') is not null and
+       to_regclass('wa_media') is not null as ready`
+  );
+  if (!check.rows[0]?.ready) {
+    await pool.query(`
+      create table if not exists wa_auth (
+        id   text primary key,
+        data text not null
+      );
+      create table if not exists wa_chats (
+        jid          text primary key,
+        name         text not null default '',
+        unread       int not null default 0,
+        last_ts      bigint not null default 0,
+        last_message text not null default ''
+      );
+      create table if not exists wa_messages (
+        id      text primary key,
+        jid     text not null,
+        body    text not null,
+        from_me boolean not null,
+        ts      bigint not null,
+        sender  text not null default ''
+      );
+      alter table wa_messages add column if not exists status int not null default 0;
+      alter table wa_messages add column if not exists media text not null default '';
+      create index if not exists idx_wa_messages_jid_ts on wa_messages(jid, ts);
+      create index if not exists idx_wa_chats_last_ts on wa_chats(last_ts desc);
+      create table if not exists wa_media (
+        id   text primary key,
+        mime text not null,
+        data text not null,
+        ts   bigint not null
+      );
+    `);
+  }
   // Media bytes are no longer stored (they filled the free-tier DB and made it
-  // read-only). Clear any leftovers; the UI shows a "[photo]" placeholder.
-  await pool.query("delete from wa_media").catch(() => {});
+  // read-only). Clear any leftovers only if rows actually exist.
+  const hasMedia = await pool.query("select 1 from wa_media limit 1").catch(() => ({ rowCount: 0 }));
+  if (hasMedia.rowCount) {
+    await pool.query("delete from wa_media").catch(() => {});
+  }
 }
 
 // --- Media (read-only: nothing writes wa_media any more) ---------------------
@@ -908,6 +943,7 @@ async function getMedia(id) {
 /** Store one normalized message. Returns false if we'd already seen it. */
 async function saveMessage(msg) {
   if (pool) {
+    if (seenMessageIds.has(msg.id)) return false;
     const inserted = await pool.query(
       `insert into wa_messages (id, jid, body, from_me, ts, sender, status, media)
        values ($1,$2,$3,$4,$5,$6,$7,$8) on conflict (id) do nothing returning id`,
@@ -922,7 +958,9 @@ async function saveMessage(msg) {
         msg.media ?? "",
       ]
     );
+    rememberMessageId(msg.id);
     if (inserted.rowCount === 0) return false;
+    const preview = String(msg.body || "").slice(0, 300);
     await pool.query(
       `insert into wa_chats (jid, name, unread, last_ts, last_message)
        values ($1, $2, $3, $4, $5)
@@ -931,7 +969,7 @@ async function saveMessage(msg) {
          unread = case when $3 = 0 then 0 else wa_chats.unread + $3 end,
          last_ts = greatest(wa_chats.last_ts, $4),
          last_message = case when $4 >= wa_chats.last_ts then $5 else wa_chats.last_message end`,
-      [msg.chatId, msg.fromMe ? "" : msg.senderName, msg.fromMe ? 0 : 1, msg.timestamp, msg.body]
+      [msg.chatId, msg.fromMe ? "" : msg.senderName, msg.fromMe ? 0 : 1, msg.timestamp, preview]
     );
     return true;
   }
@@ -953,7 +991,7 @@ async function saveMessage(msg) {
 async function listChats() {
   if (pool) {
     const { rows } = await pool.query(
-      "select jid, name, unread, last_ts, last_message from wa_chats order by last_ts desc limit 1000"
+      "select jid, name, unread, last_ts, left(last_message, 240) as last_message from wa_chats order by last_ts desc limit 1000"
     );
     return rows.map((r) => ({
       id: r.jid,
@@ -1014,6 +1052,7 @@ async function deleteStoredChat(jid) {
       );
       const chatResult = await client.query("delete from wa_chats where jid = $1", [jid]);
       await client.query("commit");
+      for (const id of messageIds) seenMessageIds.delete(id);
       return {
         chats: chatResult.rowCount ?? 0,
         messages: messageResult.rowCount ?? 0,
@@ -1080,6 +1119,17 @@ async function usePostgresAuthState() {
   const del = async (id) => pool.query("delete from wa_auth where id = $1", [id]);
 
   const creds = (await read("creds")) || initAuthCreds();
+  let lastCredsJson = null;
+  const saveCredsIfChanged = async () => {
+    const serialized = JSON.stringify(creds, BufferJSON.replacer);
+    if (serialized === lastCredsJson) return;
+    lastCredsJson = serialized;
+    await pool.query(
+      `insert into wa_auth (id, data) values ('creds', $1)
+       on conflict (id) do update set data = excluded.data`,
+      [serialized]
+    );
+  };
   return {
     state: {
       creds,
@@ -1134,8 +1184,11 @@ async function usePostgresAuthState() {
         },
       },
     },
-    saveCreds: () => write("creds", creds),
-    clear: () => pool.query("delete from wa_auth"),
+    saveCreds: saveCredsIfChanged,
+    clear: () => {
+      lastCredsJson = null;
+      return pool.query("delete from wa_auth");
+    },
   };
 }
 
@@ -1282,11 +1335,18 @@ async function connectToWhatsApp() {
   ]);
   activeAuth = auth;
 
+  const signalKeyCache = new NodeCache({
+    stdTTL: SIGNAL_KEY_CACHE_TTL_SECONDS,
+    maxKeys: 10_000,
+    useClones: false,
+    deleteOnExpire: true,
+  });
+
   sock = makeWASocket({
     version,
     auth: {
       creds: auth.state.creds,
-      keys: makeCacheableSignalKeyStore(auth.state.keys, logger),
+      keys: makeCacheableSignalKeyStore(auth.state.keys, logger, signalKeyCache),
     },
     logger,
     browser: Browsers.ubuntu(process.env.TENANT_NAME || "WhatsApp Funnel"),
@@ -1348,10 +1408,25 @@ async function connectToWhatsApp() {
 
   // Recent history delivered right after pairing — seed the inbox with it.
   sock.ev.on("messaging-history.set", async ({ messages = [] }) => {
-    let saved = 0;
+    const normalized = [];
     for (const m of messages) {
       const msg = normalize(m);
-      if (msg && (await saveMessage(msg).catch(() => false))) saved += 1;
+      if (msg && !seenMessageIds.has(msg.id)) normalized.push(msg);
+    }
+    if (pool && normalized.length > 0) {
+      // Pre-check existing IDs in batches of 500 instead of 1 query per message.
+      for (let i = 0; i < normalized.length; i += 500) {
+        const chunkIds = normalized.slice(i, i + 500).map((m) => m.id);
+        const existing = await pool
+          .query("select id from wa_messages where id = any($1::text[])", [chunkIds])
+          .catch(() => ({ rows: [] }));
+        for (const row of existing.rows) rememberMessageId(row.id);
+      }
+    }
+    let saved = 0;
+    for (const msg of normalized) {
+      if (seenMessageIds.has(msg.id)) continue;
+      if (await saveMessage(msg).catch(() => false)) saved += 1;
     }
     // Restored history isn't streamed as wa:message events (a relink can
     // restore thousands), so tell open dashboards to reload the inbox once

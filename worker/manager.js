@@ -16,7 +16,7 @@ const PORT = Number(process.env.WA_WORKER_PORT || process.env.PORT || 3001);
 const DATABASE_URL = process.env.DATABASE_URL;
 const SECRET = process.env.WORKER_API_SECRET || "";
 const MAX_TENANTS = Math.max(1, Number(process.env.WA_MAX_TENANTS || 10));
-const POLL_MS = Math.max(2_000, Number(process.env.WA_TENANT_POLL_MS || 10_000));
+const POLL_MS = Math.max(2_000, Number(process.env.WA_TENANT_POLL_MS || 60_000));
 const FIRST_CHILD_PORT = Number(process.env.WA_CHILD_PORT_START || PORT + 100);
 // Same origin rule as the tenant workers (index.js): only the dashboard.
 const APP_ORIGIN = (() => {

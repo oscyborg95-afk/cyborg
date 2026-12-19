@@ -1,7 +1,11 @@
 import { getOrder, getTrackingHealth, listChatStates, listPendingOrders } from "./db";
-import { listAttention, reconcileDerivedAttention, upsertAttention } from "./crm-db";
+import {
+  getCustomerProfilesByKeys,
+  listActiveAttention,
+  reconcileDerivedAttention,
+  upsertAttention,
+} from "./crm-db";
 import { attentionCategory, occurrenceKey, sortAttentionItems } from "./attention-logic";
-import { listCustomerSummaries } from "./customers";
 import { chatIdToPhone } from "./phone";
 import { phoneKey } from "./risk";
 import { workerFetch } from "./wa";
@@ -102,7 +106,10 @@ export async function syncAttentionCenter(): Promise<void> {
       problem.occurred_at
     );
     activeKeys.push(uniqueKey);
-    const matchingOrder = await getOrder(problem.order_id);
+    const totalCod =
+      typeof (problem as { total_cod?: unknown }).total_cod === "number"
+        ? Number((problem as { total_cod?: number }).total_cod)
+        : Number((await getOrder(problem.order_id))?.total_cod ?? 0);
     await upsertAttention({
       unique_key: uniqueKey,
       phone_key: key,
@@ -114,7 +121,7 @@ export async function syncAttentionCenter(): Promise<void> {
       due_at: problem.occurred_at,
       payload: {
         ...problem,
-        ...(matchingOrder ? { total_cod: Number(matchingOrder.total_cod || 0) } : {}),
+        total_cod: totalCod,
       },
     });
   }
@@ -128,19 +135,30 @@ export async function getAttentionFeed(): Promise<{
   cod_at_risk: number;
 }> {
   await syncAttentionCenter();
-  const [items, customers] = await Promise.all([listAttention(), listCustomerSummaries()]);
-  const customerByKey = new Map(customers.map((customer) => [customer.phone_key, customer]));
-  const now = Date.now();
+  const items = await listActiveAttention();
+  const profileByKey = await getCustomerProfilesByKeys(items.map((item) => item.phone_key));
   const visible = sortAttentionItems(
-    items
-      .filter(
-        (item) =>
-          item.status === "open" ||
-          (item.status === "snoozed" &&
-            item.snoozed_until &&
-            new Date(item.snoozed_until).getTime() <= now)
-      )
-      .map((item) => ({ ...item, customer: customerByKey.get(item.phone_key) ?? null }))
+    items.map((item) => {
+      const profile = profileByKey.get(item.phone_key);
+      const customer: CustomerSummary | null = profile
+        ? {
+            ...profile,
+            chat_id: item.chat_id,
+            chat_state: null,
+            delivered_orders: 0,
+            returned_orders: 0,
+            active_orders: 0,
+            total_orders: 0,
+            active_cod_total: 0,
+            lifetime_revenue: 0,
+            last_order_at: null,
+            latest_message: "",
+            latest_message_at: null,
+            unread_count: 0,
+          }
+        : null;
+      return { ...item, customer };
+    })
   );
   const counts = visible.reduce<Record<string, number>>(
     (acc, item) => {

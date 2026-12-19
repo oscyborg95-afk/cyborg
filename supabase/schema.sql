@@ -566,6 +566,9 @@ create unique index if not exists uq_tracking_notification_event_recipient
   where webhook_event_id is not null;
 create index if not exists idx_tracking_notification_due
   on tracking_notification_jobs(status, next_attempt_at);
+create index if not exists idx_tracking_notification_claimable
+  on tracking_notification_jobs(next_attempt_at asc)
+  where status in ('pending', 'failed', 'processing') and attempts < 6;
 create unique index if not exists uq_tracking_notification_dedupe
   on tracking_notification_jobs(dedupe_key)
   where dedupe_key is not null;
