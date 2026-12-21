@@ -332,8 +332,8 @@ export async function getTrackingStatus(
 }
 
 // Handles both of Trans Express's tracking systems; see lib/public-tracking.ts.
-function fetchPublicTracking(trackingId: string): Promise<unknown> {
-  return fetchPublicTrackingPayload(trackingId, { url: PUBLIC_TRACKING_URL, timeoutMs: 15_000 });
+function fetchPublicTracking(trackingId: string, timeoutMs = 15_000): Promise<unknown> {
+  return fetchPublicTrackingPayload(trackingId, { url: PUBLIC_TRACKING_URL, timeoutMs });
 }
 
 export async function getCourierTrackingHistory(
@@ -359,8 +359,11 @@ export interface CourierLiveTracking {
  * view. Unlike the sync it tolerates an empty history (very old or cancelled
  * waybills) and returns whatever the courier still has.
  */
-export async function getCourierLiveTracking(trackingId: string): Promise<CourierLiveTracking> {
-  const payload = await fetchPublicTracking(trackingId);
+export async function getCourierLiveTracking(
+  trackingId: string,
+  options: { timeoutMs?: number } = {}
+): Promise<CourierLiveTracking> {
+  const payload = await fetchPublicTracking(trackingId, options.timeoutMs);
   const data = (payload as { data?: Array<{ key?: string; value?: unknown }> } | null)?.data;
   const details = Array.isArray(data) ? data.find((section) => section?.key === "order_details")?.value : null;
   const first = (Array.isArray(details) ? details[0] : details) as { current_status?: unknown } | null | undefined;

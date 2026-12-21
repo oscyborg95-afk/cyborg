@@ -2,6 +2,7 @@ import { randomUUID } from "crypto";
 import { listManifests, listOrders, queryDatabase, usingSupabase } from "./db.ts";
 import { itemsSummary, parseItems } from "./items.ts";
 import { listOpenNotes } from "./order-notes.ts";
+import { CourierWaybillNotFoundError } from "./public-tracking.ts";
 import {
   judgeScan,
   normalizeScanCode,
@@ -88,7 +89,7 @@ type OrderRow = Pick<
   Order,
   | "id" | "order_no" | "customer_name" | "phone_number" | "city" | "district" | "item_name" | "items"
   | "total_cod" | "payment_method" | "order_status" | "cancel_reason" | "archived_at" | "invoice_printed_at"
-> & { shipped_at: string | null; tracking_id: string | null; courier_checkpoint: string | null };
+> & { shipped_at: string | null; tracking_id: string | null; courier_checkpoint: string | null; booked_at: string | null };
 
 function toScanOrder(row: OrderRow): ScanOrder & { invoice_printed_at: string | null } {
   const items = parseItems(row.items);
@@ -108,13 +109,15 @@ function toScanOrder(row: OrderRow): ScanOrder & { invoice_printed_at: string | 
     shipped_at: row.shipped_at ?? null,
     tracking_id: row.tracking_id,
     courier_checkpoint: row.courier_checkpoint,
+    booked_at: row.booked_at ?? null,
     invoice_printed_at: row.invoice_printed_at ?? null,
   };
 }
 
 const ORDER_SELECT = `select o.id, o.order_no, o.customer_name, o.phone_number, o.city, o.district, o.item_name,
     o.items, o.total_cod, o.payment_method, o.order_status, o.cancel_reason, o.archived_at,
-    o.invoice_printed_at, o.shipped_at, m.tracking_id, m.last_checkpoint as courier_checkpoint
+    o.invoice_printed_at, o.shipped_at, m.tracking_id, m.last_checkpoint as courier_checkpoint,
+    m.created_at as booked_at
   from orders o left join shipping_manifests m on m.order_id = o.id`;
 
 const phoneKey = (phone: string) => phone.replace(/\D/g, "").slice(-9);
@@ -146,6 +149,7 @@ async function findOrder(code: string): Promise<OrderRow | null> {
     shipped_at: memShipped.get(order.id) ?? null,
     tracking_id: manifest?.tracking_id ?? null,
     courier_checkpoint: manifest?.last_checkpoint ?? null,
+    booked_at: manifest?.created_at ?? null,
   };
 }
 
@@ -165,15 +169,17 @@ async function findReplacement(code: string): Promise<{ order_no: string | null;
   return rows[0] ?? null;
 }
 
-// Other live orders (pending/booked, last 14 days) for the same phone number.
+// Other orders for the same phone number from the last 14 days: live ones
+// (pending/booked) and ones that were delivered or returned.
 async function findSiblings(order: OrderRow): Promise<ScanSibling[]> {
   const key = phoneKey(order.phone_number);
   if (key.length < 9) return [];
   if (usingSupabase) {
     const { rows } = await queryDatabase<ScanSibling & Record<string, unknown>>(
-      `select o.order_no, m.tracking_id, o.order_status, o.total_cod, o.shipped_at
+      `select o.order_no, m.tracking_id, o.order_status, o.total_cod, o.shipped_at, o.created_at
          from orders o left join shipping_manifests m on m.order_id = o.id
-        where o.id <> $1 and o.archived_at is null and o.order_status in ('pending', 'booked')
+        where o.id <> $1 and o.archived_at is null
+          and o.order_status in ('pending', 'booked', 'delivered', 'returned')
           and o.created_at > now() - interval '14 days'
           and right(regexp_replace(o.phone_number, '\\D', '', 'g'), 9) = $2
         order by o.created_at desc limit 5`,
@@ -187,7 +193,7 @@ async function findSiblings(order: OrderRow): Promise<ScanSibling[]> {
     .filter(
       (o) =>
         o.id !== order.id &&
-        (o.order_status === "pending" || o.order_status === "booked") &&
+        ["pending", "booked", "delivered", "returned"].includes(o.order_status) &&
         Date.parse(o.created_at) > since &&
         phoneKey(o.phone_number) === key
     )
@@ -198,6 +204,7 @@ async function findSiblings(order: OrderRow): Promise<ScanSibling[]> {
       order_status: o.order_status,
       total_cod: Number(o.total_cod),
       shipped_at: memShipped.get(o.id) ?? null,
+      created_at: o.created_at,
     }));
 }
 
@@ -281,6 +288,51 @@ export async function undoScan(orderId: string): Promise<boolean> {
   if (!memShipped.delete(orderId)) return false;
   await logScan(orderId, orderId, "undone", null, null);
   return true;
+}
+
+export type CourierCheck =
+  | { state: "found"; status: string | null }
+  | { state: "missing"; unstamped: boolean }
+  | { state: "unreachable" }
+  | { state: "skipped" };
+
+// Does the courier's own system know this parcel's waybill? On 2026-12-21
+// Trans Express lost 34 bookings in a system change while our labels still
+// printed fine, so a booked order alone doesn't prove the courier has it.
+// A "not found" is asked twice before it counts, and then the scan's shipped
+// stamp is taken back so the parcel shows up as still to deal with.
+export async function checkParcelAtCourier(
+  orderId: string,
+  lookup: (waybill: string) => Promise<{ currentStatus: string | null }>,
+  options: { retryDelayMs?: number } = {}
+): Promise<CourierCheck> {
+  const [manifest] = await listManifests([orderId]);
+  if (!manifest || /\(mock\)/i.test(manifest.courier_name)) return { state: "skipped" };
+  const delay = options.retryDelayMs ?? 1200;
+  let notFound = 0;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+    try {
+      const live = await lookup(manifest.tracking_id);
+      return { state: "found", status: live.currentStatus };
+    } catch (err) {
+      if (err instanceof CourierWaybillNotFoundError) notFound += 1;
+    }
+  }
+  if (notFound < 2) return { state: "unreachable" };
+
+  let unstamped = false;
+  if (usingSupabase) {
+    await ensureParcelScanSchema();
+    const { rowCount } = await queryDatabase("update orders set shipped_at = null where id = $1 and shipped_at is not null", [
+      orderId,
+    ]);
+    unstamped = rowCount > 0;
+  } else {
+    unstamped = memShipped.delete(orderId);
+  }
+  await logScan(manifest.tracking_id, orderId, "courier_missing", null, null);
+  return { state: "missing", unstamped };
 }
 
 // Colombo midnight of today, as an instant.

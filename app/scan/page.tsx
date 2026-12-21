@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "../components/ui";
 import { scanTime } from "@/lib/parcel-scan-policy";
-import type { ScanBoard, ScanResult } from "@/lib/parcel-scan";
+import type { CourierCheck, ScanBoard, ScanResult } from "@/lib/parcel-scan";
 
 // Packing-table scanner. Point the phone at a packed parcel's label: the
 // waybill barcode is checked against the order and the parcel is stamped
@@ -317,7 +317,41 @@ const VERDICT_ICON: Record<string, string> = {
   do_not_ship: "⛔",
   unknown: "❓",
   undone: "↩️",
+  courier_missing: "🚫",
 };
+
+function CourierLine({ check, onRetry }: { check: CourierCheck | "checking"; onRetry?: () => void }) {
+  if (check === "checking") {
+    return <p className="mt-3 rounded-lg bg-black/15 px-3 py-2 text-sm font-bold">🔎 Checking Trans Express…</p>;
+  }
+  if (check.state === "found") {
+    return (
+      <p className="mt-3 rounded-lg bg-black/15 px-3 py-2 text-sm font-extrabold">
+        🚚 Trans Express has this waybill{check.status ? ` · ${check.status}` : ""}
+      </p>
+    );
+  }
+  if (check.state === "missing") {
+    return (
+      <p className="mt-3 rounded-lg bg-black/25 px-3 py-2 text-sm font-extrabold">
+        🚫 Trans Express doesn&apos;t have this waybill{check.unstamped ? " — taken off the shipped list" : ""}
+      </p>
+    );
+  }
+  if (check.state === "unreachable") {
+    return (
+      <p className="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-black/20 px-3 py-2 text-sm font-extrabold">
+        ⚠️ Couldn&apos;t reach Trans Express to confirm this waybill.
+        {onRetry && (
+          <button type="button" onClick={onRetry} className="underline">
+            Check again
+          </button>
+        )}
+      </p>
+    );
+  }
+  return null;
+}
 
 function rs(n: number) {
   return `Rs. ${Number(n || 0).toLocaleString("en-LK")}`;
@@ -341,6 +375,8 @@ export default function ScanPage() {
   const [sessionCount, setSessionCount] = useState(0);
   const [undoing, setUndoing] = useState<string | null>(null);
   const [remindersDue, setRemindersDue] = useState(0);
+  // Trans Express's answer for each shown result, by result key.
+  const [courier, setCourier] = useState<Record<number, CourierCheck | "checking">>({});
   const busyRef = useRef(false);
   const lastAccepted = useRef<{ code: string; at: number }>({ code: "", at: 0 });
   // A red result holds the scanner until the packer taps OK, so it can't be
@@ -373,6 +409,51 @@ export default function ScanPage() {
       .catch(() => {});
   }, []);
 
+  // Ask Trans Express whether it really has this waybill. A missing waybill
+  // turns the parcel red (and the server takes the shipped stamp back), even if
+  // the packer has already moved on to the next parcel.
+  const checkCourier = useCallback(
+    async (key: number, result: ScanResult) => {
+      const order = result.order;
+      if (!order?.tracking_id) return;
+      setCourier((c) => ({ ...c, [key]: "checking" }));
+      let check: CourierCheck = { state: "unreachable" };
+      try {
+        const res = await fetch("/api/scan/courier", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ order_id: order.id }),
+        });
+        if (res.ok) check = (await res.json()) as CourierCheck;
+      } catch {
+        /* stays unreachable */
+      }
+      setCourier((c) => ({ ...c, [key]: check }));
+      if (check.state !== "missing") return;
+      play("stop");
+      holdRef.current = true;
+      if (check.unstamped && result.verdict === "shipped") setSessionCount((n) => Math.max(0, n - 1));
+      const redKey = ++keyRef.current;
+      setCourier((c) => ({ ...c, [redKey]: check }));
+      setShown({
+        key: redKey,
+        code: result.code,
+        result: {
+          ...result,
+          verdict: "do_not_ship",
+          tone: "stop",
+          mark: false,
+          headline: "Not at Trans Express — don't ship",
+          detail:
+            `${order.order_no ?? "This order"} · ${order.tracking_id} isn't in Trans Express's system, ` +
+            "so they won't accept this parcel. Take it out and rebook it, or ask Trans Express.",
+        },
+      });
+      void loadBoard(days);
+    },
+    [days, loadBoard, play]
+  );
+
   const submit = useCallback(
     async (rawCode: string, source: "camera" | "typed") => {
       const code = rawCode.trim();
@@ -400,6 +481,7 @@ export default function ScanPage() {
         if (result.verdict === "shipped") setSessionCount((n) => n + 1);
         setShown({ key, result, code });
         void loadBoard(days);
+        if (result.verdict === "shipped" || result.verdict === "already_scanned") void checkCourier(key, result);
       } catch (err) {
         play("stop");
         holdRef.current = true;
@@ -411,7 +493,7 @@ export default function ScanPage() {
         setBusy(false);
       }
     },
-    [days, loadBoard, play]
+    [checkCourier, days, loadBoard, play]
   );
 
   const {
@@ -610,6 +692,13 @@ export default function ScanPage() {
                     : `COD ${rs(r.order.total_cod)}`}
               </div>
             </div>
+          )}
+
+          {courier[shown.key] && (
+            <CourierLine
+              check={courier[shown.key]}
+              onRetry={r && r.tone !== "stop" ? () => void checkCourier(shown.key, r) : undefined}
+            />
           )}
 
           {r && r.warnings.length > 0 && (

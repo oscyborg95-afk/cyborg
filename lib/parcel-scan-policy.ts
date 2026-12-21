@@ -21,16 +21,22 @@ export interface ScanOrder {
   shipped_at: string | null;
   tracking_id: string | null;
   courier_checkpoint: string | null;
+  booked_at: string | null; // when the courier booking was made
 }
 
-// Another live order for the same phone number: a possible duplicate parcel.
+// Another recent order for the same phone number: a live one may be a
+// duplicate parcel; a delivered or returned one may mean this is a repeat.
 export interface ScanSibling {
   order_no: string | null;
   tracking_id: string | null;
   order_status: string;
   total_cod: number;
   shipped_at: string | null;
+  created_at: string;
 }
+
+// A parcel packed this long after booking may no longer be wanted.
+export const STALE_BOOKING_DAYS = 3;
 
 export interface ScanNote {
   body: string;
@@ -79,7 +85,16 @@ function rs(n: number): string {
   return `Rs. ${Number(n || 0).toLocaleString("en-LK")}`;
 }
 
+const DATE_ONLY = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Colombo", day: "numeric", month: "short" });
+
 function siblingLine(s: ScanSibling): string {
+  const ref = s.order_no || "an earlier order";
+  if (s.order_status === "delivered") {
+    return `Same customer already received ${ref} (ordered ${DATE_ONLY.format(new Date(s.created_at))}). Is this a new order or a duplicate?`;
+  }
+  if (s.order_status === "returned") {
+    return `Same customer sent back ${ref} (ordered ${DATE_ONLY.format(new Date(s.created_at))}). Check before sending again.`;
+  }
   const parts = [s.order_no || "an order", s.tracking_id ? `waybill ${s.tracking_id}` : "not booked yet"];
   const paid = s.total_cod > 0 ? `COD ${rs(s.total_cod)}` : "Rs. 0 to collect";
   const state = s.shipped_at ? `already scanned ${scanTime(s.shipped_at)}` : s.order_status;
@@ -98,6 +113,7 @@ export function judgeScan(input: {
   replacement?: { order_no: string | null; tracking_id: string } | null;
   siblings?: ScanSibling[];
   notes?: ScanNote[];
+  now?: Date;
 }): ScanJudgement {
   const { code, order } = input;
   const notes = (input.notes ?? []).map(noteLine);
@@ -161,6 +177,14 @@ export function judgeScan(input: {
   }
 
   const warnings = [...notes];
+  if (order.booked_at && !order.shipped_at) {
+    const days = Math.floor(((input.now ?? new Date()).getTime() - Date.parse(order.booked_at)) / 86_400_000);
+    if (days >= STALE_BOOKING_DAYS) {
+      warnings.push(
+        `Booked ${days} days ago (${DATE_ONLY.format(new Date(order.booked_at))}). Check the customer still wants it before it goes.`
+      );
+    }
+  }
   if (order.courier_checkpoint && order.courier_checkpoint !== "booked") {
     warnings.push(`Courier already shows: ${order.courier_checkpoint.split("\n")[0]}`);
   }

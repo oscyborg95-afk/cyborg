@@ -187,3 +187,70 @@ test("note input is validated", async () => {
   await assert.rejects(notes.addOrderNote(o.id, "   ", null), /Write the note/);
   await assert.rejects(notes.addOrderNote("00000000-0000-0000-0000-000000000000", "x", null), /Order not found/);
 });
+
+// ---- Recent parcels to the same customer, old bookings, courier check -------
+
+test("a recent delivered or returned parcel to the same customer is flagged", () => {
+  const j = judgeScan({
+    code: "BEE08121",
+    order: order(),
+    siblings: [
+      { order_no: "DC-3400", tracking_id: "BH1", order_status: "delivered", total_cod: 1340, shipped_at: null, created_at: "2026-12-15T05:00:00Z" },
+      { order_no: "DC-3401", tracking_id: "BH2", order_status: "returned", total_cod: 1340, shipped_at: null, created_at: "2026-12-16T05:00:00Z" },
+    ],
+  });
+  assert.equal(j.verdict, "shipped");
+  assert.equal(j.tone, "warn");
+  assert.match(j.warnings[0], /already received DC-3400 \(ordered 15 Dec\)\. Is this a new order or a duplicate\?/);
+  assert.match(j.warnings[1], /sent back DC-3401 \(ordered 16 Dec\)/);
+});
+
+test("a booking 3+ days old is flagged; a fresh one or an already-scanned one isn't", () => {
+  const now = new Date("2026-12-21T09:00:00Z");
+  const old = judgeScan({ code: "BEE08121", order: order({ booked_at: "2026-12-18T08:00:00Z" }), now });
+  assert.match(old.warnings[0], /Booked 3 days ago \(18 Dec\)/);
+  assert.equal(old.mark, true);
+  const fresh = judgeScan({ code: "BEE08121", order: order({ booked_at: "2026-12-19T10:00:00Z" }), now });
+  assert.deepEqual(fresh.warnings, []);
+  const scanned = judgeScan({
+    code: "BEE08121",
+    order: order({ booked_at: "2026-12-10T08:00:00Z", shipped_at: "2026-12-20T08:00:00Z" }),
+    now,
+  });
+  assert.ok(!scanned.warnings.some((w) => /Booked/.test(w)));
+});
+
+const { CourierWaybillNotFoundError } = await import("../lib/public-tracking.ts");
+const notFound = () => Promise.reject(new CourierWaybillNotFoundError("gone"));
+
+test("courier check: found, missing (asked twice, stamp taken back), unreachable, flaky", async () => {
+  const o = await bookedOrder("BEE91001", { phone_number: "0711000001" });
+  await scan.scanParcel("BEE91001");
+
+  const found = await scan.checkParcelAtCourier(o.id, async () => ({ currentStatus: "PROCESSING" }), { retryDelayMs: 0 });
+  assert.deepEqual(found, { state: "found", status: "PROCESSING" });
+
+  let calls = 0;
+  const flaky = await scan.checkParcelAtCourier(
+    o.id,
+    () => (++calls === 1 ? notFound() : Promise.resolve({ currentStatus: "PROCESSING" })),
+    { retryDelayMs: 0 }
+  );
+  assert.equal(flaky.state, "found");
+
+  const down = await scan.checkParcelAtCourier(o.id, () => Promise.reject(new Error("502 Bad Gateway")), { retryDelayMs: 0 });
+  assert.deepEqual(down, { state: "unreachable" });
+
+  const missing = await scan.checkParcelAtCourier(o.id, notFound, { retryDelayMs: 0 });
+  assert.deepEqual(missing, { state: "missing", unstamped: true });
+  const board = await scan.getScanBoard(3);
+  assert.ok(board.to_scan.some((i) => i.id === o.id), "back on the still-to-scan list");
+  assert.equal(board.recent[0].verdict, "courier_missing");
+});
+
+test("courier check skips mock bookings and orders without a waybill", async () => {
+  const o = await db.createOrder(baseOrder({ phone_number: "0711000002" }), undefined, crypto.randomUUID());
+  assert.deepEqual(await scan.checkParcelAtCourier(o.id, notFound, { retryDelayMs: 0 }), { state: "skipped" });
+  await db.bookOrderOnce(o.id, async () => ({ courier_name: "Trans Express (mock)", tracking_id: "TX-MOCK1", pdf_label_url: null }));
+  assert.deepEqual(await scan.checkParcelAtCourier(o.id, notFound, { retryDelayMs: 0 }), { state: "skipped" });
+});
