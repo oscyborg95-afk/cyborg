@@ -5,6 +5,7 @@ import {
   extractPublicTrackingHistory,
   type CourierHistoryRow,
 } from "./delivery-events";
+import { fetchPublicTrackingPayload } from "./public-tracking";
 
 // Trans Express courier integration (https://portal.transexpress.lk/api).
 //
@@ -265,20 +266,9 @@ export async function getTrackingStatus(
   return { outcome: classifyCourierStatus(status), checkpoint };
 }
 
-async function fetchPublicTracking(trackingId: string): Promise<unknown> {
-  const url = new URL(PUBLIC_TRACKING_URL);
-  url.searchParams.set("waybill_id", trackingId);
-  const response = await fetch(url, {
-    headers: { Accept: "application/json" },
-    cache: "no-store",
-    signal: AbortSignal.timeout(15_000),
-  });
-  if (!response.ok) {
-    throw new Error(
-      `Public tracking failed for ${trackingId} (${response.status}): ${(await response.text()).slice(0, 160)}`
-    );
-  }
-  return response.json() as Promise<unknown>;
+// Handles both of Trans Express's tracking systems; see lib/public-tracking.ts.
+function fetchPublicTracking(trackingId: string): Promise<unknown> {
+  return fetchPublicTrackingPayload(trackingId, { url: PUBLIC_TRACKING_URL, timeoutMs: 15_000 });
 }
 
 export async function getCourierTrackingHistory(

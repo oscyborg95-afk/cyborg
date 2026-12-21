@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { listManifests, updateManifestBranch } from "@/lib/db";
 import { getCourierLiveTracking } from "@/lib/couriers";
+import { CourierWaybillNotFoundError } from "@/lib/public-tracking";
 
 // Ask the courier, right now, where this parcel is: the branch holding it and
 // the full tracking history. Saves the branch so lists show it from then on.
@@ -20,6 +21,12 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     return NextResponse.json({ tracking_id: manifest.tracking_id, ...live });
   } catch (error) {
     console.error("Live courier lookup failed", error);
+    if (error instanceof CourierWaybillNotFoundError) {
+      return NextResponse.json(
+        { error: "Trans Express's tracking doesn't have this waybill yet. Try again later, or ask Trans Express." },
+        { status: 404 }
+      );
+    }
     return NextResponse.json(
       { error: "The courier's tracking service did not answer. Try again in a moment." },
       { status: 502 }
