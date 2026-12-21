@@ -7,6 +7,7 @@ import {
   skipSupersededReminders,
   type OwnerDigestRow,
 } from "./db.ts";
+import { listReminders, type ReminderItem } from "./order-notes.ts";
 import { phoneToChatId } from "./phone.ts";
 
 // One owner message per run instead of one per parcel.
@@ -79,13 +80,31 @@ function section(rows: OwnerDigestRow[], startAt = 1): string[] {
   return lines;
 }
 
+// Order notes whose reminder day has come (morning: today and overdue;
+// evening: tomorrow), so "deliver on the 24th" is seen the day it matters.
+function reminderSection(kind: DigestKind, date: string, reminders: ReminderItem[]): string[] {
+  if (reminders.length === 0) return [];
+  const shown = reminders.slice(0, MAX_LINES);
+  const lines = [
+    kind === "morning" ? `📝 ORDER NOTES DUE (${reminders.length})` : `📝 ORDER NOTES FOR TOMORROW (${reminders.length})`,
+    ...shown.map((r, i) => {
+      const late = r.remind_on && r.remind_on < date ? ` (from ${headingDate(r.remind_on)})` : "";
+      return `${i + 1}. ${r.order_no ?? "Order"} · ${r.customer_name}${late}\n    ${r.body.replace(/\s+/g, " ").slice(0, 160)}`;
+    }),
+  ];
+  if (reminders.length > shown.length) lines.push(`    …and ${reminders.length - shown.length} more — open Reminders.`);
+  return lines;
+}
+
 export function buildDigestBody(
   kind: DigestKind,
   date: string,
   dated: OwnerDigestRow[],
-  undated: OwnerDigestRow[]
+  undated: OwnerDigestRow[],
+  reminders: ReminderItem[] = []
 ): string | null {
-  if (dated.length === 0 && undated.length === 0) return null;
+  if (dated.length === 0 && undated.length === 0 && reminders.length === 0) return null;
+  if (dated.length === 0 && undated.length === 0) return reminderSection(kind, date, reminders).join("\n");
   const pending = dated.filter((row) => row.call_status !== "called_confirmed").length;
   const head =
     kind === "morning"
@@ -107,6 +126,8 @@ export function buildDigestBody(
     body.push(`⚠️ No delivery date from courier (${undated.length}) — call to set one:`);
     body.push(...section(undated, 1));
   }
+  const notes = reminderSection(kind, date, reminders);
+  if (notes.length) body.push("", ...notes);
   body.push("", "🚨 = attempt 3+, high return risk · ✅ = already confirmed");
   return body.join("\n");
 }
@@ -136,11 +157,16 @@ export async function queueOwnerDigest(
   // reminders must be cleared out on the first run either way.
   await skipSupersededReminders();
 
-  const body = buildDigestBody(kind, targetDate, dated, undated);
+  // Morning: everything due today or overdue. Evening: only tomorrow's.
+  const reminders = (await listReminders(targetDate).catch(() => [])).filter(
+    (r) => kind === "morning" || r.remind_on === targetDate
+  );
+
+  const body = buildDigestBody(kind, targetDate, dated, undated, reminders);
   if (!body) return { queued: false, parcels: 0, reason: "Nothing scheduled" };
 
   const queued = await enqueueOwnerDigest({
-    order_id: (dated[0] ?? undated[0]).order_id,
+    order_id: (dated[0] ?? undated[0] ?? reminders[0]).order_id,
     chat_id: phoneToChatId(ownerPhone),
     body,
     notification_type: `owner_${kind}_digest`,

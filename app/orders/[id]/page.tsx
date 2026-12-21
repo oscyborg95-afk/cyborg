@@ -16,6 +16,8 @@ import { Froggy } from "../../components/froggy";
 import { HistoryCard, type HistoryOrder } from "../../components/customer-history";
 import { openGlobalSearch } from "../../components/global-search";
 import { Button, Card } from "../../components/ui";
+import { OrderNotesPanel } from "../../components/order-notes";
+import { scanTime } from "@/lib/parcel-scan-policy";
 
 // The full picture for one order, reached from search: where the parcel is
 // (courier branch + that branch's phone, asked live from the courier), the
@@ -212,6 +214,11 @@ export default function OrderViewPage() {
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
         <div className="min-w-0 space-y-4">
+          {/* What the customer asked for, with reminder days */}
+          <Section title="📝 Notes & reminders">
+            <OrderNotesPanel orderId={order.id} />
+          </Section>
+
           {/* Where is the parcel, and who to call about it */}
           <Section title="🚚 Courier">
             {manifest ? (
@@ -225,6 +232,11 @@ export default function OrderViewPage() {
                     </a>
                   )}
                 </div>
+                <p className={`font-display text-sm font-extrabold ${order.shipped_at ? "text-frog-dark" : "text-ink-soft"}`}>
+                  {order.shipped_at
+                    ? `📦 Scanned & shipped ${scanTime(order.shipped_at)}`
+                    : "📦 Not scanned at packing yet"}
+                </p>
                 {live?.currentStatus && (
                   <p className="font-display text-sm font-extrabold text-ink">
                     Courier says: <span className="text-sky-dark">{live.currentStatus}</span>

@@ -15,6 +15,7 @@ const PRIMARY_TABS: readonly NavItem[] = [
   { href: "/", label: "Workspace", emoji: "💬", desc: "Live inbox" },
   { href: "/orders", label: "Orders", emoji: "📦", desc: "Fulfillment" },
   { href: "/customers", label: "Customers", emoji: "👥", desc: "CRM profiles" },
+  { href: "/scan", label: "Scan", emoji: "📷", desc: "Check packed parcels" },
 ];
 
 const TOOL_GROUPS: readonly { category: string; items: readonly NavItem[] }[] = [
@@ -25,6 +26,7 @@ const TOOL_GROUPS: readonly { category: string; items: readonly NavItem[] }[] = 
       { href: "/payouts", label: "Courier payouts", emoji: "💰", desc: "Payment invoices & settlements" },
       { href: "/bank-transfers", label: "Bank transfers", emoji: "🏦", desc: "Who paid, who didn't" },
       { href: "/invoices", label: "Invoices", emoji: "🖨️", desc: "Packing slips" },
+      { href: "/reminders", label: "Reminders", emoji: "⏰", desc: "Order notes due" },
     ],
   },
   {
@@ -141,7 +143,7 @@ export function NavTabs() {
         </div>
       </nav>
 
-      <nav aria-label="Mobile app navigation" className="lily-dock fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t-2 border-cardline bg-surface px-2 pt-1.5 lg:hidden">
+      <nav aria-label="Mobile app navigation" className="lily-dock fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t-2 border-cardline bg-surface px-2 pt-1.5 lg:hidden">
         {PRIMARY_TABS.map((item) => {
           const active = isActive(pathname, item.href);
           return (

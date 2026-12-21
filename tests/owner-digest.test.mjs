@@ -165,3 +165,18 @@ test("a return still alerts immediately, in its own red-alert format", async () 
   assert.match(alert.body, /Returned Case/);
   assert.match(alert.body, /COD value lost: Rs\. 2,900/);
 });
+
+test("due order notes ride along in the digest, and alone when nothing else is due", () => {
+  const note = (over) => ({
+    id: "n1", order_id: "o1", body: "Deliver on 24th only", remind_on: "2026-12-24", done_at: null,
+    created_at: "2026-12-21T09:00:00Z", order_no: "DC-3542", customer_name: "Nimal", phone_number: "0771234567",
+    city: "Kandy", order_status: "booked", ...over,
+  });
+  const alone = buildDigestBody("morning", "2026-12-24", [], [], [note(), note({ id: "n2", order_no: "DC-3600", remind_on: "2026-12-22", body: "Call first" })]);
+  assert.match(alone, /📝 ORDER NOTES DUE \(2\)/);
+  assert.match(alone, /1\. DC-3542 · Nimal\n    Deliver on 24th only/);
+  assert.match(alone, /2\. DC-3600 · Nimal \(from Tue, Dec 22\)\n    Call first/);
+  assert.equal(buildDigestBody("evening", "2026-12-24", [], [], []), null);
+  const evening = buildDigestBody("evening", "2026-12-24", [], [], [note()]);
+  assert.match(evening, /ORDER NOTES FOR TOMORROW \(1\)/);
+});

@@ -666,3 +666,28 @@ create table if not exists missed_order_scans (
   id int primary key default 1,
   finished_at timestamptz not null default now()
 );
+
+-- Packing-table barcode scan: when the parcel was scanned as packed & shipped,
+-- plus a log of every scan (lib/parcel-scan.ts).
+alter table orders add column if not exists shipped_at timestamptz;
+create index if not exists idx_orders_shipped on orders(shipped_at desc) where shipped_at is not null;
+create table if not exists parcel_scans (
+  id         uuid primary key default gen_random_uuid(),
+  code       varchar(80) not null,
+  order_id   uuid references orders(id) on delete set null,
+  verdict    varchar(20) not null, -- shipped | already_scanned | do_not_ship | unknown | undone
+  created_at timestamptz not null default now()
+);
+create index if not exists idx_parcel_scans_created on parcel_scans(created_at desc);
+
+-- Notes on an order with an optional reminder day (lib/order-notes.ts).
+create table if not exists order_notes (
+  id         uuid primary key default gen_random_uuid(),
+  order_id   uuid not null references orders(id) on delete cascade,
+  body       text not null,
+  remind_on  date,
+  done_at    timestamptz,
+  created_at timestamptz not null default now()
+);
+create index if not exists idx_order_notes_order on order_notes(order_id);
+create index if not exists idx_order_notes_open_remind on order_notes(remind_on) where done_at is null and remind_on is not null;

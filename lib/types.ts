@@ -72,6 +72,9 @@ export interface Order {
   // When the invoice last went to the print dialog. Set without a
   // printed stamp = the operator never confirmed that it came out.
   invoice_sent_at?: string | null;
+  // When the packed parcel's label was scanned at the packing table
+  // (app/scan). null = not scanned yet.
+  shipped_at?: string | null;
   created_at: string;
 }
 
