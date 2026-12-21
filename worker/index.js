@@ -37,6 +37,7 @@ const cors = require("cors");
 const { Server } = require("socket.io");
 const { bearerToken, verifyWorkerAccessToken } = require("./access");
 const { nudgeBlockReason, ownerWroteBesides, readAskAddress, readNudge } = require("./nudge");
+const { createReconnector } = require("./reconnect");
 
 // Pull DATABASE_URL (and friends) from the app's .env.local when running
 // locally; deployed platforms inject real env vars instead.
@@ -761,7 +762,7 @@ if (MOCK) {
   // Serves photos sent from the dashboard; seeded chats carry no media.
   app.get("/media/:id", (req, res) => {
     const m = mockMedia.get(req.params.id);
-    if (!m) return res.status(404).json({ error: "no media captured for this message" });
+    if (!m) return res.json({ missing: true });
     res.json(m);
   });
 
@@ -1286,7 +1287,8 @@ let sock = null;
 let activeAuth = null;
 let switchingAccount = false;
 let connectionGeneration = 0;
-let reconnectTimer = null;
+// connectionGeneration that the latest scheduled reconnect attempt created.
+let reconnectAttemptGeneration = 0;
 let waVersion = null;
 // Consecutive closes without reaching "open" or showing a QR. Drives the
 // reconnect backoff so a rejected login (e.g. the phone unlinked this device
@@ -1298,6 +1300,27 @@ function reconnectDelayMs() {
   const base = Math.min(2500 * 2 ** Math.max(0, failedAttempts - 1), 5 * 60_000);
   return Math.round(base * (0.8 + Math.random() * 0.4)); // ±20% jitter
 }
+
+// Retries with the same backoff when an attempt throws before a socket exists
+// (e.g. Supabase timing out while loading the session); see reconnect.js.
+const reconnector = createReconnector({
+  connect() {
+    reconnectAttemptGeneration = connectionGeneration + 1;
+    return connectToWhatsApp();
+  },
+  isStale: () => connectionGeneration !== reconnectAttemptGeneration,
+  nextDelayMs() {
+    failedAttempts += 1;
+    return reconnectDelayMs();
+  },
+  onFailure(err, delay) {
+    console.error(
+      `[cyborg-wa-worker] reconnect failed — retrying in ${Math.round(delay / 1000)}s ` +
+        `(attempt ${failedAttempts}):`,
+      err
+    );
+  },
+});
 
 async function getWhatsAppVersion() {
   if (waVersion) return waVersion;
@@ -1397,12 +1420,7 @@ async function connectToWhatsApp() {
             `reconnecting in ${Math.round(delay / 1000)}s (attempt ${failedAttempts})`
         );
       }
-      clearTimeout(reconnectTimer);
-      reconnectTimer = setTimeout(() => {
-        connectToWhatsApp().catch((err) =>
-          console.error("[cyborg-wa-worker] reconnect failed:", err)
-        );
-      }, delay);
+      reconnector.schedule(delay);
     }
   });
 
@@ -1482,7 +1500,7 @@ app.post("/logout", async (_req, res) => {
   // this, a stale authenticated socket can immediately recreate itself and
   // leave the worker forever at { ready: false, qr: null }.
   connectionGeneration += 1;
-  clearTimeout(reconnectTimer);
+  reconnector.cancel();
   failedAttempts = 0;
   latestQr = null;
   setReady(false);
@@ -1545,7 +1563,7 @@ app.delete("/chats/:chatId", async (req, res) => {
 app.get("/media/:id", async (req, res) => {
   try {
     const media = await getMedia(req.params.id);
-    if (!media) return res.status(404).json({ error: "media not captured for this message" });
+    if (!media) return res.json({ missing: true });
     res.json(media);
   } catch (err) {
     res.status(500).json({ error: String(err) });

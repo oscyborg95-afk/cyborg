@@ -68,3 +68,30 @@ test("only one tracking sweep can hold the exclusive lock", async () => {
   assert.equal(results.filter((result) => result === "ran").length, 1);
   assert.equal(results.filter((result) => result === null).length, 1);
 });
+
+test("failed courier booking releases order cleanly so immediate retry succeeds", async () => {
+  const product = await db.createProduct({ name: "Retry Item", price: 1000, unit_cost: 400, stock_units: 2 });
+  const key = crypto.randomUUID();
+  const order = await db.createOrder(baseOrder(product.id), undefined, key);
+
+  await assert.rejects(
+    db.bookOrderOnce(order.id, async () => {
+      throw new Error("Trans Express booking failed (502): Bad Gateway");
+    }),
+    /502/
+  );
+
+  // Retrying with the same idempotency key reuses the pending order and books it.
+  const retriedOrder = await db.createOrder(baseOrder(product.id), undefined, key);
+  assert.equal(retriedOrder.id, order.id);
+  assert.equal(retriedOrder.order_no, order.order_no);
+
+  const booked = await db.bookOrderOnce(retriedOrder.id, async () => ({
+    courier_name: "Trans Express",
+    tracking_id: "BH999999",
+    pdf_label_url: null,
+  }));
+  assert.equal(booked.reused, false);
+  assert.equal(booked.manifest.tracking_id, "BH999999");
+  assert.equal(booked.order.order_status, "booked");
+});

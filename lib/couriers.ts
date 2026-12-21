@@ -42,17 +42,68 @@ const g = globalThis as unknown as {
   __txCityList?: Array<{ id: number; text: string }>;
 };
 
+const LOGIN_TIMEOUT_MS = 10_000;
+const CITIES_TIMEOUT_MS = 10_000;
+const BOOKING_TIMEOUT_MS = 20_000;
+const TRACKING_TIMEOUT_MS = 15_000;
+const TRANSIENT_RETRY_DELAY_MS = 600;
+const TRANSIENT_HTTP_STATUSES = new Set([429, 502, 503, 504]);
+
+function isTimeoutError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  return err.name === "TimeoutError" || err.name === "AbortError";
+}
+
+async function courierFetch(
+  url: string,
+  init: RequestInit,
+  options: { timeoutMs: number; retryOnTimeout: boolean; retryOn500?: boolean }
+): Promise<Response> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(url, {
+        ...init,
+        cache: "no-store",
+        signal: AbortSignal.timeout(options.timeoutMs),
+      });
+      const retryableStatus =
+        TRANSIENT_HTTP_STATUSES.has(res.status) || (options.retryOn500 && res.status === 500);
+      if (retryableStatus && attempt === 0) {
+        await res.body?.cancel().catch(() => {});
+        await new Promise((resolve) => setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      const timedOut = isTimeoutError(err);
+      if (attempt === 0 && (!timedOut || options.retryOnTimeout)) {
+        await new Promise((resolve) => setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS));
+        continue;
+      }
+      if (timedOut) {
+        throw new Error(`Trans Express did not respond within ${Math.round(options.timeoutMs / 1000)}s`);
+      }
+      throw err;
+    }
+  }
+  throw new Error("Trans Express request failed");
+}
+
 /** Whether real courier credentials are set (vs. mock booking). */
 export function isCourierConfigured(): boolean {
   return isConfigured;
 }
 
 async function login(): Promise<string> {
-  const res = await fetch(`${API_BASE}/login/client`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ email: COURIER_EMAIL, password: COURIER_PASSWORD }),
-  });
+  const res = await courierFetch(
+    `${API_BASE}/login/client`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ email: COURIER_EMAIL, password: COURIER_PASSWORD }),
+    },
+    { timeoutMs: LOGIN_TIMEOUT_MS, retryOnTimeout: true, retryOn500: true }
+  );
   if (!res.ok) {
     throw new Error(`Trans Express login failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
   }
@@ -76,9 +127,13 @@ function normCity(name: string): string {
 /** Fetch and cache Trans Express's full city list ({ id, text }). */
 async function fetchCityList(token: string): Promise<Array<{ id: number; text: string }>> {
   if (g.__txCityList) return g.__txCityList;
-  const res = await fetch(`${API_BASE}/cities`, {
-    headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
-  });
+  const res = await courierFetch(
+    `${API_BASE}/cities`,
+    {
+      headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
+    },
+    { timeoutMs: CITIES_TIMEOUT_MS, retryOnTimeout: true, retryOn500: true }
+  );
   if (!res.ok) {
     throw new Error(`Trans Express /cities failed (${res.status})`);
   }
@@ -142,15 +197,21 @@ export async function bookCourierOrder(
       ? ["/orders/upload/single-auto", { ...base, city_id: cityId }]
       : ["/orders/upload/single-auto-without-city", { ...base, city: order.city || order.district }];
 
-    return fetch(`${API_BASE}${endpoint}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        Authorization: `Bearer ${token}`,
+    return courierFetch(
+      `${API_BASE}${endpoint}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
       },
-      body: JSON.stringify(payload),
-    });
+      // Retry transient gateway errors / dropped sockets, but never retry after
+      // a 20s response timeout so an accepted slow booking cannot duplicate.
+      { timeoutMs: BOOKING_TIMEOUT_MS, retryOnTimeout: false }
+    );
   };
 
   let res = await doBook();
@@ -230,15 +291,19 @@ export async function getTrackingStatus(
 
   const doTrack = async (): Promise<Response> => {
     const token = await getToken();
-    return fetch(TRACKING_URL, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        Authorization: `Bearer ${token}`,
+    return courierFetch(
+      TRACKING_URL,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ waybill_id: trackingId }),
       },
-      body: JSON.stringify({ waybill_id: trackingId }),
-    });
+      { timeoutMs: TRACKING_TIMEOUT_MS, retryOnTimeout: true }
+    );
   };
 
   let res = await doTrack();

@@ -5,6 +5,8 @@ import {
 } from "@/lib/db";
 import { bookCourierOrder } from "@/lib/couriers";
 
+export const maxDuration = 60;
+
 export async function POST(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
 

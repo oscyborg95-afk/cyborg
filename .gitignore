@@ -45,3 +45,18 @@ next-env.d.ts
 **.node-persist**
 **_IGNORE_**
 # end managed by open-wa
+
+# Android (TWA) signing secrets and build output
+android/android.keystore
+android/keystore-password.txt
+android/*.apk
+android/*.aab
+android/*.idsig
+android/app/build/
+android/.gradle/
+android/build/
+
+# Local dumps, MCP config, and Supabase CLI temp state
+*.dump
+.mcp.json
+supabase/.temp/

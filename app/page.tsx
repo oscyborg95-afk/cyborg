@@ -251,22 +251,30 @@ function seedMediaCache(id: string, mime: string, data: string) {
   mediaCache.set(id, { mime, data });
 }
 
+// The real Baileys worker intentionally stops persisting wa_media bytes (only
+// mock-worker messages `seed-*` / `out-*` carry stored media on /media/:id).
+// Skipping the fetch for real WhatsApp IDs avoids a storm of 404 console errors.
+function canFetchWorkerMedia(messageId: string): boolean {
+  return messageId.startsWith("seed-") || messageId.startsWith("out-");
+}
+
 function MediaBubble({ msg }: { msg: WaMessage }) {
-  const [bytes, setBytes] = useState<MediaBytes | null>(() => mediaCache.get(msg.id) ?? null);
+  const [fetched, setFetched] = useState<{ id: string; value: MediaBytes } | null>(null);
+  const cached = mediaCache.get(msg.id);
+  const bytes: MediaBytes | null =
+    cached ?? (fetched?.id === msg.id ? fetched.value : canFetchWorkerMedia(msg.id) ? null : "missing");
+
   useEffect(() => {
-    if (mediaCache.has(msg.id)) {
-      setBytes(mediaCache.get(msg.id)!);
-      return;
-    }
+    if (mediaCache.has(msg.id) || !canFetchWorkerMedia(msg.id)) return;
     let alive = true;
     workerClientFetch(`${WORKER_URL}/media/${encodeURIComponent(msg.id)}`)
       .then((r) => (r.ok ? r.json() : "missing"))
       .then((d: MediaBytes) => {
-        const v = d === "missing" || !("data" in (d as object)) ? "missing" : d;
-        mediaCache.set(msg.id, v as MediaBytes);
-        if (alive) setBytes(v as MediaBytes);
+        const v: MediaBytes = d === "missing" || !d || typeof d !== "object" || !("data" in d) ? "missing" : d;
+        mediaCache.set(msg.id, v);
+        if (alive) setFetched({ id: msg.id, value: v });
       })
-      .catch(() => alive && setBytes("missing"));
+      .catch(() => alive && setFetched({ id: msg.id, value: "missing" }));
     return () => {
       alive = false;
     };
@@ -649,6 +657,10 @@ export default function Workspace() {
           const tempIdx = msg.fromMe
             ? prev.findIndex((m) => m.id.startsWith("local-") && m.body === msg.body)
             : -1;
+          if (tempIdx !== -1) {
+            const cachedMedia = mediaCache.get(prev[tempIdx].id);
+            if (cachedMedia) mediaCache.set(msg.id, cachedMedia);
+          }
           const base = tempIdx === -1 ? prev : prev.filter((_, i) => i !== tempIdx);
           return [...base, msg];
         });
@@ -976,10 +988,10 @@ export default function Workspace() {
     try {
       const customerMsgs = messages.filter((m) => !m.fromMe).slice(-12);
       const customerLines = customerMsgs.map((m) => m.body).join("\n");
-      // Voice notes and photos ride along — the worker captured their bytes,
-      // and the parser transcribes/reads them alongside the text.
+      // Voice notes and photos ride along when available (mock mode) — the real
+      // worker no longer stores wa_media bytes.
       const mediaIds = customerMsgs
-        .filter((m) => m.body === "[voice note]" || m.body === "[photo]")
+        .filter((m) => (m.body === "[voice note]" || m.body === "[photo]") && canFetchWorkerMedia(m.id))
         .slice(-3)
         .map((m) => m.id);
       const res = await fetch("/api/parse", {
@@ -1107,8 +1119,20 @@ export default function Workspace() {
           replaces_order_id: draft.replaces_order_id || null,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const rawText = await res.text();
+      let data: {
+        error?: string;
+        order: Order;
+        manifest: ShippingManifest;
+      } | null = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = null;
+      }
+      if (!res.ok || !data) {
+        throw new Error(data?.error || `Dispatch failed (${res.status}) — tap Dispatch again to retry safely`);
+      }
       if (data.manifest?.pdf_label_url) window.open(data.manifest.pdf_label_url, "_blank");
       setNotice(`Booked ✓ ${data.manifest.tracking_id}`);
       // Draft the customer confirmation but let the operator send it manually.

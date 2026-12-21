@@ -12,6 +12,8 @@ import { codToCollect, orderValue, paymentMethodOf } from "@/lib/payments";
 // save order → book courier → chat state = SHIPPED.
 // The WhatsApp confirmation is NOT sent here — the operator reviews and sends
 // it manually from the workspace (a booked parcel shouldn't auto-message).
+export const maxDuration = 60;
+
 export async function POST(req: NextRequest) {
   const body = await req.json();
   const idempotencyKey = req.headers.get("idempotency-key")?.trim() ?? "";

@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.dailycart.coddesk",
+      "sha256_cert_fingerprints": [
+        "5C:3A:58:78:B2:2E:F9:C9:94:71:A6:21:87:43:A3:19:90:C6:E9:2C:2C:41:58:57:F3:A2:76:C9:F8:27:DF:A0"
+      ]
+    }
+  }
+]

@@ -277,6 +277,9 @@ async function ensureOrderSafetySchema(db: Queryable): Promise<void> {
   // When it last went to the print dialog, so a batch nobody confirmed still
   // shows up in print history instead of being forgotten.
   await db.query("alter table orders add column if not exists invoice_sent_at timestamptz");
+  // Short-lived claim stamp while an external courier booking HTTP call is in
+  // flight, so bookOrderOnce never holds an open Postgres transaction across I/O.
+  await db.query("alter table orders add column if not exists booking_claimed_at timestamptz");
   await db.query(
     "create index if not exists idx_orders_unprinted on orders(created_at) where invoice_printed_at is null and order_status = 'booked'"
   );
@@ -416,6 +419,10 @@ export async function createOrder(
 ): Promise<Order> {
   if (db) {
     await ensureOrderNoSchema(db);
+    if (idempotencyKey) {
+      const prior = await db.query("select * from orders where idempotency_key = $1", [idempotencyKey]);
+      if (prior.rows[0]) return prior.rows[0] as Order;
+    }
     const order_no = await nextOrderNo(db);
     const { rows } = await db.query(
       `insert into orders
@@ -1190,40 +1197,119 @@ function stampMemInvoices(
 export class OrderBookingConflictError extends Error {}
 
 // Serialize the external courier call and the local manifest/status writes for
-// one order. The unique manifest index is a second line of defence.
+// one order without holding a Postgres transaction open across external HTTP
+// (which can trip idle_in_transaction_session_timeout when the courier is slow).
+const BOOKING_CLAIM_TTL_SECONDS = 45;
+const BOOKING_WAIT_TIMEOUT_MS = 35_000;
+const BOOKING_WAIT_POLL_MS = 250;
+
 export async function bookOrderOnce(
   id: string,
   book: (order: Order) => Promise<BookingResultLike>
 ): Promise<{ order: Order; manifest: ShippingManifest; reused: boolean }> {
-  const run = async (db: Queryable | null) => {
-    const order = db
-      ? (((await db.query("select * from orders where id = $1 for update", [id])).rows[0] as Order) ?? null)
-      : await getOrder(id, null);
-    if (!order) throw new Error("Order not found");
-    const existing = db
-      ? ((await db.query("select * from shipping_manifests where order_id = $1 limit 1", [id])).rows[0] as ShippingManifest | undefined)
-      : [...memManifests.values()].find((m) => m.order_id === id);
-    if (existing) return { order, manifest: existing, reused: true };
-    if (order.order_status !== "pending") {
-      throw new OrderBookingConflictError(`Order is already ${order.order_status}`);
+  if (!pool) {
+    return withMemOrderLock(id, async () => {
+      const order = await getOrder(id, null);
+      if (!order) throw new Error("Order not found");
+      const existing = [...memManifests.values()].find((m) => m.order_id === id);
+      if (existing) return { order, manifest: existing, reused: true };
+      if (order.order_status !== "pending") {
+        throw new OrderBookingConflictError(`Order is already ${order.order_status}`);
+      }
+      const booking = await book(order);
+      const manifest = await createManifest(
+        {
+          order_id: id,
+          courier_name: booking.courier_name,
+          tracking_id: booking.tracking_id,
+          pdf_label_url: booking.pdf_label_url,
+          last_checkpoint: "booked",
+        },
+        null
+      );
+      await updateOrderStatus(id, "booked", null);
+      await addTrackingEvent(id, `Booked with ${booking.courier_name}`, "booked", null);
+      return { order: { ...order, order_status: "booked" as const }, manifest, reused: false };
+    });
+  }
+
+  await ensureOrderSafetySchema(pool);
+  const waitDeadline = Date.now() + BOOKING_WAIT_TIMEOUT_MS;
+
+  while (true) {
+    const step1 = await withTransaction(async (db) => {
+      const tx = db!;
+      const { rows } = await tx.query(
+        `select *, (booking_claimed_at is not null and booking_claimed_at > now() - ($2::int * interval '1 second')) as claim_active
+           from orders where id = $1 for update`,
+        [id, BOOKING_CLAIM_TTL_SECONDS]
+      );
+      const row = rows[0] as (Order & { claim_active?: boolean }) | undefined;
+      if (!row) throw new Error("Order not found");
+      const { claim_active: claimActive, ...order } = row;
+      const existing = (
+        await tx.query("select * from shipping_manifests where order_id = $1 limit 1", [id])
+      ).rows[0] as ShippingManifest | undefined;
+      if (existing) return { kind: "reused" as const, order: order as Order, manifest: existing };
+      if (order.order_status !== "pending") {
+        throw new OrderBookingConflictError(`Order is already ${order.order_status}`);
+      }
+      if (claimActive) {
+        return { kind: "in_flight" as const };
+      }
+      await tx.query("update orders set booking_claimed_at = now() where id = $1", [id]);
+      return { kind: "claimed" as const, order: order as Order };
+    });
+
+    if (step1.kind === "reused") {
+      return { order: step1.order, manifest: step1.manifest, reused: true };
     }
-    const booking = await book(order);
-    const manifest = await createManifest(
-      {
-        order_id: id,
-        courier_name: booking.courier_name,
-        tracking_id: booking.tracking_id,
-        pdf_label_url: booking.pdf_label_url,
-        last_checkpoint: "booked",
-      },
-      db
-    );
-    await updateOrderStatus(id, "booked", db);
-    await addTrackingEvent(id, `Booked with ${booking.courier_name}`, "booked", db);
-    return { order: { ...order, order_status: "booked" as const }, manifest, reused: false };
-  };
-  if (pool) return withTransaction(run);
-  return withMemOrderLock(id, () => run(null));
+
+    if (step1.kind === "in_flight") {
+      if (Date.now() >= waitDeadline) {
+        throw new Error("Courier booking is already in progress for this order — try again shortly");
+      }
+      await new Promise((resolve) => setTimeout(resolve, BOOKING_WAIT_POLL_MS));
+      continue;
+    }
+
+    let booking: BookingResultLike;
+    try {
+      booking = await book(step1.order);
+    } catch (err) {
+      await pool
+        .query("update orders set booking_claimed_at = null where id = $1 and order_status = 'pending'", [id])
+        .catch(() => {});
+      throw err;
+    }
+
+    return withTransaction(async (db) => {
+      const tx = db!;
+      const order = ((await tx.query("select * from orders where id = $1 for update", [id])).rows[0] as Order) ?? null;
+      if (!order) throw new Error("Order not found");
+      const existing = (
+        await tx.query("select * from shipping_manifests where order_id = $1 limit 1", [id])
+      ).rows[0] as ShippingManifest | undefined;
+      if (existing) {
+        await tx.query("update orders set booking_claimed_at = null where id = $1", [id]);
+        return { order, manifest: existing, reused: true };
+      }
+      const manifest = await createManifest(
+        {
+          order_id: id,
+          courier_name: booking.courier_name,
+          tracking_id: booking.tracking_id,
+          pdf_label_url: booking.pdf_label_url,
+          last_checkpoint: "booked",
+        },
+        tx
+      );
+      await updateOrderStatus(id, "booked", tx);
+      await tx.query("update orders set booking_claimed_at = null where id = $1", [id]);
+      await addTrackingEvent(id, `Booked with ${booking.courier_name}`, "booked", tx);
+      return { order: { ...order, order_status: "booked" as const }, manifest, reused: false };
+    });
+  }
 }
 
 interface BookingResultLike {

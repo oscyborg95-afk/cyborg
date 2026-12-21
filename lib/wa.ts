@@ -118,8 +118,14 @@ export async function sendTypingState(
   }
 }
 
-// Captured voice-note/photo bytes for a message id (base64). 404s (not
-// captured, mock mode, pruned) surface as a thrown error — callers skip it.
-export function fetchWaMedia(id: string) {
-  return workerFetch<{ mime: string; data: string }>(`/media/${encodeURIComponent(id)}`);
+// Captured voice-note/photo bytes for a message id (base64). Missing media
+// (not captured, mock mode, pruned) surfaces as a thrown error — callers skip it.
+export async function fetchWaMedia(id: string): Promise<{ mime: string; data: string }> {
+  const res = await workerFetch<{ mime?: string; data?: string; missing?: boolean }>(
+    `/media/${encodeURIComponent(id)}`
+  );
+  if (!res.mime || !res.data) {
+    throw new WorkerResponseError(404, "media not captured for this message");
+  }
+  return { mime: res.mime, data: res.data };
 }
