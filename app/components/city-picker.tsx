@@ -11,7 +11,7 @@ function loadCities(): Promise<CityOption[]> {
   if (!inflight) {
     inflight = fetch("/api/couriers/cities")
       .then((r) => r.json())
-      .then((d) => (cache = (d.cities ?? []) as CityOption[]))
+      .then((d) => (cache = ((d.cities ?? []) as CityOption[]).filter((c) => c?.text)))
       .catch(() => (cache = []));
   }
   return inflight;

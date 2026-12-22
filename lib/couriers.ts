@@ -137,7 +137,12 @@ async function fetchCityList(token: string): Promise<Array<{ id: number; text: s
   if (!res.ok) {
     throw new Error(`Trans Express /cities failed (${res.status})`);
   }
-  const cities = (await res.json()) as Array<{ id: number; text: string }>;
+  // Trans Express can return entries with a null name; they can't be searched,
+  // shown or matched, and would crash both the picker and the name → id map.
+  const raw = (await res.json()) as Array<{ id: number; text: string | null }>;
+  const cities = raw.filter(
+    (c): c is { id: number; text: string } => typeof c?.text === "string" && c.text.trim() !== ""
+  );
   g.__txCityList = cities;
   return cities;
 }
