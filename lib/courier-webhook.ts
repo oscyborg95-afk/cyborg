@@ -42,6 +42,8 @@ function firstText(entries: Array<[string, unknown]>, keys: string[]): string {
 
 export function normalizeCourierWebhookStatus(raw: string): CourierWebhookStatus {
   const value = raw.toLowerCase().replace(/[\s-]+/g, "_");
+  // Wrong-branch re-routing, not a return: see normalizeDeliveryStatus.
+  if (value.includes("ho_invalid")) return "in_transit";
   if (value.includes("out_for_delivery")) return "out_for_delivery";
   if (value.includes("reschedul")) return "rescheduled";
   if (value.includes("failed") && value.includes("deliver")) return "failed_to_deliver";

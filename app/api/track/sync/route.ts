@@ -29,9 +29,10 @@ const ACTIONABLE = new Set([
 ]);
 
 // One courier round trip per parcel, so a shop with hundreds in flight cannot
-// be walked serially inside a serverless function's lifetime. Parcels come back
-// least-recently-updated first, so a run that hits the budget simply resumes
-// with the same stale ones next time instead of starving them.
+// be walked serially inside a serverless function's lifetime. The courier's
+// portal answers only ~3 lookups a second however many we send at once, so a run
+// may not reach every parcel. Each run therefore starts at a random parcel and
+// wraps around; a fixed order would skip the same ones every time.
 const SYNC_CONCURRENCY = 5;
 const SYNC_BUDGET_MS = (() => {
   const configured = Number(process.env.TRACKING_SYNC_BUDGET_MS);
@@ -39,7 +40,9 @@ const SYNC_BUDGET_MS = (() => {
 })();
 
 export async function runTrackingSync(budgetMs = SYNC_BUDGET_MS) {
-  const [inFlight, settings] = await Promise.all([listInFlightTrackedOrders(), getSettings()]);
+  const [parcels, settings] = await Promise.all([listInFlightTrackedOrders(), getSettings()]);
+  const start = Math.floor(Math.random() * parcels.length);
+  const inFlight = [...parcels.slice(start), ...parcels.slice(0, start)];
   const knownEventKeys = await listExistingDeliveryEventKeys(inFlight.map((t) => t.order.id));
   const deadline = Date.now() + budgetMs;
 
@@ -107,8 +110,8 @@ export async function runTrackingSync(budgetMs = SYNC_BUDGET_MS) {
     inTransit,
     eventsAccepted,
     alertsSent: 0,
-    // A non-zero remaining count is normal on a large shop: the next run picks
-    // these up first. It is only a problem if it never falls.
+    // A non-zero remaining count is normal on a large shop: later runs start
+    // elsewhere in the list and reach these.
     remaining: Math.max(inFlight.length - checked, 0),
     failures,
   };

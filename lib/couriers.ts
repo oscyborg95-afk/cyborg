@@ -258,9 +258,11 @@ export interface TrackingResult {
 //   → { data: { current_status, status_history: [{ name, remarks, added_date }, …] } }
 // status_history is newest-first. COURIER_TRACKING_URL overrides the endpoint.
 const TRACKING_URL = process.env.COURIER_TRACKING_URL || `${API_BASE}/tracking`;
+// Trans Express retired api.transexpress.lk (its DNS record was gone on
+// 2026-12-22, failing every lookup). The portal answers the same tracking
+// request without a login.
 const PUBLIC_TRACKING_URL =
-  process.env.COURIER_PUBLIC_TRACKING_URL ||
-  "https://api.transexpress.lk/api/v1/tracking";
+  process.env.COURIER_PUBLIC_TRACKING_URL || `${API_BASE}/tracking`;
 
 interface TxTrackingResponse {
   data?: {

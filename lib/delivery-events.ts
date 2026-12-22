@@ -85,8 +85,12 @@ export function isRecentCourierEvent(
 
 export function normalizeDeliveryStatus(raw: string): DeliveryEventStatus | null {
   const value = raw.toLowerCase().replace(/[\s-]+/g, "_");
-  if (value.includes("returned_to_branch_rescheduled")) return "branch_rescheduled";
-  if (value.includes("returned_to_branch_failed")) return "branch_failed";
+  // Sorted to the wrong branch and being re-routed ("RETURN_TO_HO_INVALID",
+  // "RECEIVED_BY_HO_INVALID"): the parcel is still on its way to the customer.
+  if (value.includes("ho_invalid")) return null;
+  // The old system says "Returned to Branch …", the new one "RETURN_TO_BRANCH_…".
+  if (/return(?:ed)?_to_branch_reschedul/.test(value)) return "branch_rescheduled";
+  if (/return(?:ed)?_to_branch_failed/.test(value)) return "branch_failed";
   if (value.includes("returned_to_ho") || value.includes("received_by_client")) return "returned_to_ho";
   if (value.includes("out_for_delivery")) return "out_for_delivery";
   if (value.includes("reschedul")) return "rescheduled";

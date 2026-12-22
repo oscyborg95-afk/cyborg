@@ -7,9 +7,14 @@ const {
   fetchPublicTrackingPayload,
   normalizePublicTrackingPayload,
 } = await import("../lib/public-tracking.ts");
-const { extractPublicTrackingBranch, extractPublicTrackingHistory, normalizeCourierHistory } = await import(
-  "../lib/delivery-events.ts"
-);
+const {
+  canonicalWebhookStatus,
+  extractPublicTrackingBranch,
+  extractPublicTrackingHistory,
+  normalizeCourierHistory,
+  normalizeDeliveryStatus,
+} = await import("../lib/delivery-events.ts");
+const { normalizeCourierWebhookStatus } = await import("../lib/courier-webhook.ts");
 
 // Shapes as Trans Express returned them on 2026-12-21 (customer details made up).
 const OLD_SYSTEM = {
@@ -115,7 +120,14 @@ test("one courier event keeps one dedupe key whichever system reports it", () =>
   assert.equal(newEvent.occurredAt, oldEvent.occurredAt);
 });
 
+test("asks the new system first", async () => {
+  const { impl, calls } = fakeFetch([{ status: 200, body: NEW_SYSTEM }]);
+  await fetchPublicTrackingPayload("BEE01270", { url: URL_, fetchImpl: impl });
+  assert.deepEqual(calls, ["POST"]);
+});
+
 test("switches to POST when the new system refuses GET, and remembers it", async () => {
+  globalThis.__txPublicTrackingMethod = "GET";
   const first = fakeFetch([
     { status: 405, body: NEW_405 },
     { status: 200, body: NEW_SYSTEM },
@@ -143,6 +155,7 @@ test("switches back to GET when the old system answers again", async () => {
 });
 
 test("sends the waybill as a query on GET and as JSON on POST", async () => {
+  globalThis.__txPublicTrackingMethod = "GET";
   const seen = [];
   const impl = async (url, init = {}) => {
     seen.push({ method: init.method ?? "GET", url: String(url), body: init.body ?? null });
@@ -171,18 +184,31 @@ test("a waybill the courier does not have is reported as such", async () => {
 
 test("gives up after both methods are refused", async () => {
   const { impl, calls } = fakeFetch([
-    { status: 405, body: NEW_405 },
     { status: 405, body: OLD_405 },
     { status: 405, body: NEW_405 },
+    { status: 405, body: OLD_405 },
   ]);
   await assert.rejects(
     fetchPublicTrackingPayload("BH515713", { url: URL_, fetchImpl: impl }),
     /refused both GET and POST/
   );
-  assert.deepEqual(calls, ["GET", "POST", "GET"]);
+  assert.deepEqual(calls, ["POST", "GET", "POST"]);
 });
 
 test("other courier errors still fail loudly", async () => {
   const { impl } = fakeFetch([{ status: 500, body: "Server Error" }]);
-  await assert.rejects(fetchPublicTrackingPayload("BH515713", { url: URL_, fetchImpl: impl }), /GET 500/);
+  await assert.rejects(fetchPublicTrackingPayload("BH515713", { url: URL_, fetchImpl: impl }), /POST 500/);
+});
+
+test("the new system's branch and re-routing statuses are not customer news", () => {
+  assert.equal(normalizeDeliveryStatus("RETURN_TO_BRANCH_RESCHEDULED"), "branch_rescheduled");
+  assert.equal(normalizeDeliveryStatus("Returned to Branch Rescheduled"), "branch_rescheduled");
+  assert.equal(normalizeDeliveryStatus("RETURN_TO_BRANCH_FAILED"), "branch_failed");
+  assert.equal(normalizeDeliveryStatus("RESCHEDULED"), "rescheduled");
+  assert.equal(normalizeDeliveryStatus("RETURNED_TO_HO"), "returned_to_ho");
+  for (const status of ["RETURN_TO_HO_INVALID", "RECEIVED_BY_HO_INVALID", "DIFFERENT_DESTINATION"]) {
+    assert.equal(normalizeDeliveryStatus(status), null);
+    assert.equal(normalizeCourierWebhookStatus(status), "in_transit");
+    assert.equal(canonicalWebhookStatus({ status: normalizeCourierWebhookStatus(status), rawStatus: status }), null);
+  }
 });

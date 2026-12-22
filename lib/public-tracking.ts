@@ -11,7 +11,8 @@
 // Each system knows only its own waybills (old: BH…, new: BEE…), and either
 // answers 422 for a waybill it does not have.
 //
-// We try the method that last worked, switch on a 405, and reshape new-system
+// Since 2026-12-22 the lookups go to the portal, which runs the new system, so
+// POST goes first. We try the method that last worked, switch on a 405, and reshape new-system
 // answers into the old shape so every parser and the delivery sync stay as
 // they were.
 
@@ -54,7 +55,7 @@ export async function fetchPublicTrackingPayload(
   trackingId: string,
   options: PublicTrackingOptions
 ): Promise<unknown> {
-  const preferred = state.__txPublicTrackingMethod ?? "GET";
+  const preferred = state.__txPublicTrackingMethod ?? "POST";
   const other: Method = preferred === "GET" ? "POST" : "GET";
   // The third try covers the system switching between our first two requests.
   const attempts: Method[] = [preferred, other, preferred];
