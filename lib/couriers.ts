@@ -1,4 +1,5 @@
 import type { Order } from "./types";
+import { extractBookedWaybill } from "./courier-booking";
 import { classifyCourierStatus } from "./courier-status";
 import {
   extractPublicTrackingBranch,
@@ -11,7 +12,7 @@ import { fetchPublicTrackingPayload } from "./public-tracking";
 //
 // Auth is email + password → bearer token (NOT a static API key):
 //   1. POST /login/client { email, password } -> { token, status }
-//   2. POST /orders/upload/single-auto  (Bearer token) -> { order: { waybill_id } }
+//   2. POST /orders/upload/single-auto  (Bearer token) -> { orders: { waybill_id } }
 //
 // Runs in mock mode (fake waybill IDs) until COURIER_EMAIL + COURIER_PASSWORD
 // are set, so the full dashboard flow works before production credentials arrive.
@@ -230,8 +231,8 @@ export async function bookCourierOrder(
     throw new Error(`Trans Express booking failed (${res.status}): ${(await res.text()).slice(0, 300)}`);
   }
 
-  const data = (await res.json()) as { order?: { waybill_id?: string } };
-  const trackingId = data.order?.waybill_id;
+  const data: unknown = await res.json();
+  const trackingId = extractBookedWaybill(data);
   if (!trackingId) {
     throw new Error(
       `Trans Express returned no waybill_id: ${JSON.stringify(data).slice(0, 300)}`
