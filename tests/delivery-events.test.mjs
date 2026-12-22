@@ -8,6 +8,7 @@ const { processDeliveryEvent } = await import("../lib/delivery-workflow.ts");
 const {
   canonicalWebhookStatus,
   courierCancelReason,
+  eventsAfterReturn,
   extractPublicTrackingHistory,
   isRecentCourierEvent,
   normalizeCourierHistory,
@@ -15,6 +16,7 @@ const {
   orderStatusForDeliveryEvent,
   ownerCallDueAt,
   parseRescheduleDate,
+  reopensReturnedOrder,
 } = await import("../lib/delivery-events.ts");
 
 test("parses Trans Express public tracking sections", () => {
@@ -281,4 +283,73 @@ test("a fresh cancellation of a bank-transfer order tells the owner the money is
   assert.equal(job.recipient, "owner");
   assert.match(job.body, /PAID BY BANK TRANSFER: Rs\. 1,340/);
   assert.doesNotMatch(job.body, /COD value/);
+});
+
+const colomboTime = (hoursAgo) =>
+  new Date(Date.now() - hoursAgo * 3_600_000 + 5.5 * 3_600_000).toISOString().slice(0, 19).replace("T", " ");
+const returnedHistory = () => [
+  { status_name: "OUT_FOR_DELIVERY", status_created_at: colomboTime(50), remarks: "Attempt 1" },
+  { status_name: "RETURN_TO_BRANCH_FAILED", status_created_at: colomboTime(45), remarks: "" },
+  { status_name: "RETURNED_TO_HO", status_created_at: colomboTime(30), remarks: "" },
+  { status_name: "RECEIVED_AT_HO", status_created_at: colomboTime(29), remarks: "" },
+  { status_name: "RETURNED_TO_CLIENT", status_created_at: colomboTime(20), remarks: "" },
+];
+
+test("a return reported in steps closes the order once and is not reopened by a replay", async () => {
+  const { order, stock } = await seedBookedParcel("RETURN-STEPS", "0771112301");
+  assert.deepEqual(
+    normalizeCourierHistory("RETURN-STEPS", returnedHistory()).map((event) => event.status),
+    ["out_for_delivery", "branch_failed", "returned_to_ho"]
+  );
+  await replayPoll("RETURN-STEPS", returnedHistory());
+  await replayPoll("RETURN-STEPS", [
+    { status_name: "OUT_FOR_DELIVERY", status_created_at: colomboTime(60), remarks: "found late" },
+  ]);
+  assert.equal((await db.getOrder(order.id)).order_status, "returned");
+  assert.equal(await stock(), 10);
+  assert.ok((await db.listInFlightTrackedOrders()).some((tracked) => tracked.order.id === order.id), "still watched");
+});
+
+test("a handover straight to the shop also counts as a return", async () => {
+  const { order } = await seedBookedParcel("RETURN-CLIENT", "0771112302");
+  await replayPoll("RETURN-CLIENT", [
+    { status_name: "RETURNED_TO_CLIENT", status_created_at: colomboTime(5), remarks: "" },
+  ]);
+  assert.equal((await db.getOrder(order.id)).order_status, "returned");
+});
+
+test("a parcel sent out again after a return is tracked again through to delivery", async () => {
+  const { order, stock } = await seedBookedParcel("RESENT", "0771112303");
+  const booked = await stock();
+  const history = returnedHistory().slice(0, 3);
+  await replayPoll("RESENT", history);
+  history.push({ status_name: "OUT_FOR_DELIVERY", status_created_at: colomboTime(4), remarks: "Attempt 2" });
+  await replayPoll("RESENT", history);
+  assert.equal((await db.getOrder(order.id)).order_status, "booked");
+  assert.equal(await stock(), booked, "the units are out again");
+  history.push({ status_name: "DELIVERED", status_created_at: colomboTime(1), remarks: "Collected COD Rs 1340.00." });
+  await replayPoll("RESENT", history);
+  assert.equal((await db.getOrder(order.id)).order_status, "delivered");
+  assert.equal(await stock(), booked);
+});
+
+test("a return set by hand is left alone", () => {
+  const event = { status: "out_for_delivery", occurred_at: "2026-12-22T05:00:00.000Z" };
+  assert.equal(reopensReturnedOrder("returned", event, null), false);
+  assert.equal(reopensReturnedOrder("returned", event, "2026-12-22T04:00:00.000Z"), true);
+  assert.equal(reopensReturnedOrder("delivered", event, "2026-12-22T04:00:00.000Z"), false);
+});
+
+test("a returned parcel only hears what happened after it was sent out again", () => {
+  const history = returnedHistory();
+  const returnedAt = normalizeCourierHistory("AFTER", history).at(-1).occurredAt;
+  assert.deepEqual(eventsAfterReturn(normalizeCourierHistory("AFTER", history), returnedAt), []);
+  history.push(
+    { status_name: "OUT_FOR_DELIVERY", status_created_at: colomboTime(4), remarks: "Attempt 2" },
+    { status_name: "RESCHEDULED", status_created_at: colomboTime(2), remarks: "Phone off" }
+  );
+  assert.deepEqual(
+    eventsAfterReturn(normalizeCourierHistory("AFTER", history), returnedAt).map((event) => event.status),
+    ["out_for_delivery", "rescheduled"]
+  );
 });

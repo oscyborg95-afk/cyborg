@@ -7,7 +7,7 @@ import {
   withExclusiveTrackingSync,
 } from "@/lib/db";
 import { getCourierTrackingHistory } from "@/lib/couriers";
-import { normalizeCourierHistory } from "@/lib/delivery-events";
+import { eventsAfterReturn, normalizeCourierHistory } from "@/lib/delivery-events";
 import { processDeliveryEvent } from "@/lib/delivery-workflow";
 import { processTrackingNotificationQueue } from "@/lib/tracking-notifications";
 
@@ -68,7 +68,12 @@ export async function runTrackingSync(budgetMs = SYNC_BUDGET_MS) {
             console.error(`Branch update failed for ${manifest.tracking_id}`, error)
           );
         }
-        const events = normalizeCourierHistory(manifest.tracking_id, history);
+        const fullHistory = normalizeCourierHistory(manifest.tracking_id, history);
+        const events = tracked.returnedAt
+          ? eventsAfterReturn(fullHistory, tracked.returnedAt)
+          : fullHistory;
+        // Still returned: nothing new to record.
+        if (tracked.returnedAt && events.length === 0) continue;
         let notificationIndex = -1;
         for (let index = events.length - 1; index >= 0; index--) {
           if (ACTIONABLE.has(events[index].status)) {

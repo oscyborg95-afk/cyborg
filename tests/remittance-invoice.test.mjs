@@ -44,6 +44,20 @@ test("mixed courier invoice totals include only owned waybills", () => {
   assert.equal(filtered.lines[0].sales_account_id, "seller-1");
 });
 
+test("a parcel delivered after a return is paid; a real return is not", () => {
+  const headers = ["ORDER DATE", "WAYBILL ID", "INVOICE NO", "ORDER NO", "VAT %", "COMMISSION", "COD", "COLLECTED COD", "TOTAL VAT", "TOTAL COMMISSION", "DELIVERY CHARGE", "PAYABLE", "WEIGHT (KG)", "STATUS"];
+  const row = (waybill, status) => ["2026-12-20", waybill, "RESENT-1", waybill, 0, 1, 1340, 1340, 0, 0, 475, 851.6, 1, status];
+  const source = parseCourierInvoiceRows([
+    headers, row("A", "Delivered"), row("B", "PARTIALLY_DELIVERED"), row("C", "Returned"), row("D", "Delivered"),
+  ]);
+  const match = (waybill, order_status, remitted_at = null) => ({ waybill_id: waybill, order_id: waybill, order_status, remitted_at, sales_account_id: "s" });
+  const filtered = filterInvoiceToOwnedWaybills(source, [
+    match("A", "returned"), match("B", "returned"), match("C", "returned"), match("D", "returned", "2026-12-01"),
+  ]);
+  assert.deepEqual(filtered.lines.map((line) => line.waybill_id), ["A", "B"]);
+  assert.deepEqual(filtered.ignored.map((line) => line.waybill_id), ["C", "D"]);
+});
+
 test("seller remittance lines can be paid exactly once", async () => {
   delete process.env.DATABASE_URL;
   const db = await import("../lib/db.ts");

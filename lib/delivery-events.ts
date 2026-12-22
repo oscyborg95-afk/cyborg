@@ -62,6 +62,43 @@ export function orderStatusForDeliveryEvent(status: DeliveryEventStatus): OrderS
   return null;
 }
 
+// The courier sometimes sends a returned parcel out again ("RE_DELIVERY,
+// Request by Client"), within hours in every case seen so far. Recent returns
+// therefore stay in the tracking sync for this long.
+export const RETURN_RECHECK_DAYS = 7;
+
+/**
+ * Whether this event shows a returned parcel back on its way (or delivered).
+ * Only an event after the recorded return counts: the poller replays the whole
+ * history, and a return without a courier event was set by hand.
+ */
+export function reopensReturnedOrder(
+  orderStatus: OrderStatus,
+  event: { status: DeliveryEventStatus; occurred_at: string },
+  lastReturnedAt: string | Date | null
+): boolean {
+  return (
+    orderStatus === "returned" &&
+    (event.status === "out_for_delivery" || event.status === "delivered") &&
+    lastReturnedAt !== null &&
+    new Date(event.occurred_at).getTime() > new Date(lastReturnedAt).getTime()
+  );
+}
+
+/**
+ * What a returned order still has to hear: the courier's history from the
+ * moment it sent the parcel out again, or nothing while it stays returned.
+ */
+export function eventsAfterReturn(
+  events: NormalizedDeliveryEvent[],
+  lastReturnedAt: string | Date
+): NormalizedDeliveryEvent[] {
+  const from = events.findIndex((event) =>
+    reopensReturnedOrder("returned", { status: event.status, occurred_at: event.occurredAt }, lastReturnedAt)
+  );
+  return from === -1 ? [] : events.slice(from);
+}
+
 // orders.cancel_reason is shown on the Orders screen next to a manual
 // cancellation, so it says who cancelled and keeps the courier's own words.
 export function courierCancelReason(remarks: string | null | undefined): string {
@@ -91,7 +128,14 @@ export function normalizeDeliveryStatus(raw: string): DeliveryEventStatus | null
   // The old system says "Returned to Branch …", the new one "RETURN_TO_BRANCH_…".
   if (/return(?:ed)?_to_branch_reschedul/.test(value)) return "branch_rescheduled";
   if (/return(?:ed)?_to_branch_failed/.test(value)) return "branch_failed";
-  if (value.includes("returned_to_ho") || value.includes("received_by_client")) return "returned_to_ho";
+  // "RETURNED_TO_CLIENT" is the new system's last step: handed back to the shop.
+  if (
+    value.includes("returned_to_ho") ||
+    value.includes("received_by_client") ||
+    value.includes("returned_to_client")
+  ) {
+    return "returned_to_ho";
+  }
   if (value.includes("out_for_delivery")) return "out_for_delivery";
   if (value.includes("reschedul")) return "rescheduled";
   if (value.includes("failed") && value.includes("deliver")) return "failed_to_deliver";
@@ -226,6 +270,9 @@ export function normalizeCourierHistory(
   for (const row of sorted) {
     const status = normalizeDeliveryStatus(row.status_name);
     if (!status || !RECOGNIZED.has(status)) continue;
+    // One return is reported in steps (back at head office, then back with the
+    // shop); keep the first so it is not counted twice.
+    if (status === "returned_to_ho" && normalized.at(-1)?.status === "returned_to_ho") continue;
     const explicitAttempt = parseAttemptNumber(row.remarks);
     if (status === "out_for_delivery") {
       currentAttempt = explicitAttempt ?? currentAttempt + 1;

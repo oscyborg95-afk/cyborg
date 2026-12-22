@@ -34,6 +34,8 @@ import {
   courierCancelReason,
   isTerminalDeliveryStatus,
   orderStatusForDeliveryEvent,
+  reopensReturnedOrder,
+  RETURN_RECHECK_DAYS,
   TERMINAL_DELIVERY_STATUSES,
 } from "./delivery-events.ts";
 import { getTenantSession, requireTenantSession } from "./tenant-context.ts";
@@ -1385,13 +1387,15 @@ export async function createManifest(
   return manifest;
 }
 
-// Every parcel still with the courier, paired with its manifest. The tracking
+// Every parcel still with the courier, paired with its manifest, plus recent
+// returns, which the courier may send out again. The tracking
 // sync used to start from listOrders(), which is capped at the 200 newest rows
 // for the dashboard — once a shop passed 200 orders, older booked parcels
 // quietly stopped being polled and their reschedules never surfaced. Tracking
 // has to be driven by "is it still in flight", not by recency.
 export async function listInFlightTrackedOrders(): Promise<
-  Array<{ order: Order; manifest: ShippingManifest }>
+  // returnedAt: the latest recorded return, set only for a returned order.
+  Array<{ order: Order; manifest: ShippingManifest; returnedAt: string | null }>
 > {
   if (pool) {
     await ensureOrderNoSchema(pool);
@@ -1412,26 +1416,48 @@ export async function listInFlightTrackedOrders(): Promise<
                 'last_checkpoint', null,
                 'courier_branch', m.courier_branch,
                 'created_at', m.created_at
-              ) as manifest
+              ) as manifest,
+              r.returned_at
          from shipping_manifests m
          join orders o on o.id = m.order_id
-        where o.order_status = 'booked' and o.archived_at is null
+         left join lateral (
+           select max(e.occurred_at) as returned_at from delivery_events e
+            where o.order_status = 'returned' and e.order_id = o.id and e.status = 'returned_to_ho'
+         ) r on true
+        where o.archived_at is null
+          and (o.order_status = 'booked'
+            or (o.order_status = 'returned' and o.remitted_at is null
+              and r.returned_at > now() - make_interval(days => ${RETURN_RECHECK_DAYS})))
         order by coalesce(
           (select max(e.occurred_at) from delivery_events e where e.order_id = o.id),
           m.created_at
         ) asc
         limit 5000`
     );
-    return (rows as Array<Order & { manifest: ShippingManifest }>).map((row) => {
-      const { manifest, ...order } = row;
-      return { order: order as Order, manifest };
+    return (rows as Array<Order & { manifest: ShippingManifest; returned_at: Date | string | null }>).map((row) => {
+      const { manifest, returned_at, ...order } = row;
+      return {
+        order: order as Order,
+        manifest,
+        returnedAt: returned_at ? new Date(returned_at).toISOString() : null,
+      };
     });
   }
-  const out: Array<{ order: Order; manifest: ShippingManifest }> = [];
+  const recheckFrom = Date.now() - RETURN_RECHECK_DAYS * 24 * 60 * 60 * 1000;
+  const returnedAtByOrder = new Map<string, string>();
+  for (const e of memDeliveryEvents.values()) {
+    if (e.status !== "returned_to_ho" || Date.parse(e.occurred_at) <= recheckFrom) continue;
+    if (e.occurred_at > (returnedAtByOrder.get(e.order_id) ?? "")) returnedAtByOrder.set(e.order_id, e.occurred_at);
+  }
+  const out: Array<{ order: Order; manifest: ShippingManifest; returnedAt: string | null }> = [];
   for (const manifest of memManifests.values()) {
     const order = memOrders.get(manifest.order_id);
-    if (order && order.order_status === "booked" && !order.archived_at) {
-      out.push({ order, manifest });
+    if (!order || order.archived_at) continue;
+    if (order.order_status === "booked") {
+      out.push({ order, manifest, returnedAt: null });
+    } else if (order.order_status === "returned" && !order.remitted_at) {
+      const returnedAt = returnedAtByOrder.get(order.id);
+      if (returnedAt) out.push({ order, manifest, returnedAt });
     }
   }
   return out;
@@ -1772,7 +1798,15 @@ export async function ingestDeliveryEvent(input: {
       await addTrackingEvent(tracked.order.id, checkpoint, input.status, db, input.occurred_at);
 
       const nextOrderStatus = orderStatusForDeliveryEvent(input.status);
-      if (nextOrderStatus && tracked.order.order_status === "booked") {
+      if (tracked.order.order_status === "returned") {
+        const { rows } = await db.query(
+          "select max(occurred_at) as at from delivery_events where order_id = $1 and status = 'returned_to_ho'",
+          [tracked.order.id]
+        );
+        if (reopensReturnedOrder(tracked.order.order_status, input, rows[0]?.at ?? null)) {
+          await updateOrderStatus(tracked.order.id, nextOrderStatus ?? "booked", db);
+        }
+      } else if (nextOrderStatus && tracked.order.order_status === "booked") {
         await updateOrderStatus(tracked.order.id, nextOrderStatus, db);
         if (nextOrderStatus === "cancelled") {
           // Stamp when the courier cancelled, not when we noticed: the poller
@@ -1900,7 +1934,16 @@ export async function ingestDeliveryEvent(input: {
   await updateManifestCheckpoint(tracked.manifest.id, input.status.replaceAll("_", " "));
   await addTrackingEvent(tracked.order.id, input.status.replaceAll("_", " "), input.status, null, input.occurred_at);
   const nextOrderStatus = orderStatusForDeliveryEvent(input.status);
-  if (nextOrderStatus && tracked.order.order_status === "booked") {
+  if (tracked.order.order_status === "returned") {
+    const lastReturnedAt = [...memDeliveryEvents.values()]
+      .filter((e) => e.order_id === tracked.order.id && e.status === "returned_to_ho")
+      .map((e) => e.occurred_at)
+      .sort()
+      .at(-1);
+    if (reopensReturnedOrder(tracked.order.order_status, input, lastReturnedAt ?? null)) {
+      await updateOrderStatus(tracked.order.id, nextOrderStatus ?? "booked", null);
+    }
+  } else if (nextOrderStatus && tracked.order.order_status === "booked") {
     await updateOrderStatus(tracked.order.id, nextOrderStatus, null);
     if (nextOrderStatus === "cancelled") {
       memOrders.set(tracked.order.id, {
@@ -3238,6 +3281,13 @@ export async function createCourierRemittance(input: NewCourierRemittance): Prom
       }
       let matchedCount = 0;
       if (matchedIds.length > 0) {
+        // Paid after we recorded a return: the courier re-sent it. Going through
+        // updateOrderStatus takes the unit back out of stock.
+        const { rows: returned } = await db!.query(
+          "select id from orders where id = any($1::uuid[]) and order_status = 'returned' and remitted_at is null",
+          [matchedIds]
+        );
+        for (const row of returned) await updateOrderStatus(String(row.id), "delivered", db);
         const updated = await db!.query(
           `update orders set order_status = 'delivered', remitted_at = $1, remittance_id = $2
            where id = any($3::uuid[]) and order_status in ('booked', 'delivered') and remitted_at is null
@@ -3260,6 +3310,10 @@ export async function createCourierRemittance(input: NewCourierRemittance): Prom
   const id = randomUUID();
   let matchedCount = 0;
   for (const orderId of matchedIds) {
+    const stored = memOrders.get(orderId);
+    if (stored?.order_status === "returned" && !stored.remitted_at) {
+      await updateOrderStatus(orderId, "delivered", null);
+    }
     const order = memOrders.get(orderId);
     if (
       order &&

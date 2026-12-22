@@ -45,9 +45,13 @@ export function filterInvoiceToOwnedWaybills(
   const ignored: Array<{ waybill_id: string; order_no: string; reason: string }> = [];
   const lines = source.lines.flatMap((line) => {
     const match = byWaybill.get(line.waybill_id);
+    // An order we hold as returned is payable only when the courier's own line
+    // says it was delivered: it was sent out again after the return.
+    const deliveredAfterReturn =
+      match?.order_status === "returned" && /^(?:partially[\s_-]*)?delivered$/i.test(line.status);
     if (
       match &&
-      (match.order_status === "booked" || match.order_status === "delivered") &&
+      (match.order_status === "booked" || match.order_status === "delivered" || deliveredAfterReturn) &&
       !match.remitted_at
     ) {
       return [{ ...line, matched_order_id: match.order_id, sales_account_id: match.sales_account_id }];
