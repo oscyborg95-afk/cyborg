@@ -1260,10 +1260,13 @@ function ProfitCard({ metrics }: { metrics: Metrics }) {
         <div className="mt-4 flex items-center gap-2 rounded-xl border-2 border-flame/40 bg-flame-tint px-3 py-2">
           <span className="text-lg">🩸</span>
           <p className="font-display text-xs font-extrabold text-flame-dark">
-            Returns cost you {rs(metrics.returnLoss.monthLoss)} this month
+            {metrics.returnLoss.monthLoss > 0
+              ? `Returns cost you ${rs(metrics.returnLoss.monthLoss)} this month`
+              : `Parcels returned this month: ${metrics.returnLoss.monthCount}`}
             <span className="font-bold text-ink-soft">
-              {" "}
-              · {metrics.returnLoss.monthCount} round-trips with nothing to show
+              {metrics.returnLoss.monthLoss > 0
+                ? ` · ${metrics.returnLoss.monthCount} round-trips with nothing to show`
+                : " · no return fee is set in Settings, so none is counted in profit"}
             </span>
           </p>
         </div>

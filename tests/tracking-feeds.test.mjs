@@ -5,6 +5,7 @@ import {
   listSettlementEvents,
   listTrackingEventsForOrders,
 } from "../lib/db.ts";
+import { computeMetrics } from "../lib/metrics.ts";
 
 // Both feeds replace a whole-table read that was capped at the 2000 OLDEST
 // events, which silently hid every recent checkpoint once the table grew.
@@ -39,4 +40,47 @@ test("the timeline feed is scoped to the orders asked for", async () => {
     ["Returned to sender", "Out for delivery"]
   );
   assert.deepEqual(await listTrackingEventsForOrders([]), []);
+});
+
+test("a courier return stored as returned_to_ho reaches the reports as one return", async () => {
+  const id = "33333333-3333-4333-8333-333333333333";
+  const now = new Date().toISOString();
+  // The courier can log the same return twice.
+  await addTrackingEvent(id, "returned to ho — attempt 3", "returned_to_ho", null, now);
+  await addTrackingEvent(id, "returned to ho — attempt 3", "returned_to_ho", null, now);
+
+  const events = (await listSettlementEvents()).filter((e) => e.order_id === id);
+  assert.deepEqual(events.map((e) => e.outcome), ["returned", "returned"]);
+
+  const settings = {
+    bank_cash: 0,
+    stock_units: 0,
+    stock_unit_cost: 0,
+    courier_cost_base: 350,
+    courier_return_cost: 200,
+    courier_cost_overrides: {},
+  };
+  const order = (order_status) => ({
+    id,
+    order_status,
+    district: "Kandy",
+    phone_number: "0771234567",
+    items: [],
+    product_price: 1000,
+    shipping_fee: 0,
+    discount: 0,
+    total_cod: 1000,
+    created_at: now,
+  });
+  const report = (status) => computeMetrics([order(status)], [], settings, [], events, []);
+
+  const returned = report("returned");
+  assert.equal(returned.pnl.month.returnedCount, 1);
+  assert.equal(returned.returnLoss.monthLoss, 200);
+  assert.equal(returned.days.at(-1).returned, 1);
+
+  // Sent out again after the return: it no longer counts as one.
+  const resent = report("booked");
+  assert.equal(resent.pnl.month.returnedCount, 0);
+  assert.equal(resent.days.at(-1).returned, 0);
 });

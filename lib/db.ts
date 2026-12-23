@@ -694,7 +694,7 @@ export async function getMetricsDataVersion(): Promise<string | null> {
        (select count(*) || ':' || coalesce(max(xmin::text::bigint), 0) from orders),
        (select count(*) || ':' || coalesce(extract(epoch from max(created_at))::bigint, 0) from shipping_manifests),
        (select count(*) || ':' || coalesce(max(xmin::text::bigint), 0) from tracking_events
-         where outcome in ('delivered', 'returned'))
+         where outcome in ('delivered', 'returned', 'returned_to_ho'))
      ) as version`
   );
   return (rows[0]?.version as string) ?? null;
@@ -2899,7 +2899,9 @@ export async function addTrackingEvent(
 }
 
 // Metrics only ever reads settlement events: the first `delivered` and the
-// first terminal `returned` per order. Filtering in SQL keeps this proportional
+// first terminal `returned` per order. Courier events store a return as
+// `returned_to_ho` (only pre-August rows say `returned`), so both come back as
+// `returned` here. Filtering in SQL keeps this proportional
 // to orders instead of to every in-transit checkpoint ever recorded. Unbounded
 // on purpose — delivery speed and the badge cabinet are lifetime records, so a
 // window would quietly erode them. Ascending because the callers take the
@@ -2910,10 +2912,11 @@ export async function listSettlementEvents(): Promise<TrackingEvent[]> {
     try {
       const { rows } = await pool.query(
         `select '' as id, order_id,
-                case when outcome = 'returned' then checkpoint else '' end as checkpoint,
-                outcome, created_at
+                case when outcome = 'delivered' then '' else checkpoint end as checkpoint,
+                case when outcome = 'returned_to_ho' then 'returned' else outcome end as outcome,
+                created_at
            from tracking_events
-          where outcome in ('delivered', 'returned')
+          where outcome in ('delivered', 'returned', 'returned_to_ho')
           order by created_at asc`
       );
       return rows as TrackingEvent[];
@@ -2923,6 +2926,7 @@ export async function listSettlementEvents(): Promise<TrackingEvent[]> {
     }
   }
   return memTrackingEvents
+    .map((e) => (e.outcome === "returned_to_ho" ? { ...e, outcome: "returned" } : e))
     .filter((e) => e.outcome === "delivered" || e.outcome === "returned")
     .sort((a, b) => a.created_at.localeCompare(b.created_at));
 }

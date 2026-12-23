@@ -383,6 +383,7 @@ export function computeMetrics(
   // which is the only place a delivery date is recorded.
   const deliveredPerDay = new Map<string, number>();
   const returnedPerDay = new Map<string, number>();
+  const returnCounted = new Set<string>(); // a parcel can log its return twice
   for (const e of events) {
     if (e.outcome !== "delivered" && e.outcome !== "returned") continue;
     if (
@@ -390,6 +391,10 @@ export function computeMetrics(
       !isTerminalCourierReturn(orderById.get(e.order_id)?.order_status, e.checkpoint)
     ) {
       continue;
+    }
+    if (e.outcome === "returned") {
+      if (returnCounted.has(e.order_id)) continue;
+      returnCounted.add(e.order_id);
     }
     const bucket = e.outcome === "delivered" ? deliveredPerDay : returnedPerDay;
     const key = dayKey(new Date(e.created_at));
