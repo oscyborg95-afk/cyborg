@@ -3226,7 +3226,11 @@ export async function findRemittanceMatches(
 
 export interface NewCourierRemittance {
   invoice: ParsedCourierInvoice;
-  lines: Array<CourierInvoiceLine & { matched_order_id: string | null; sales_account_id: string }>;
+  lines: Array<CourierInvoiceLine & { matched_order_id: string | null;
+    sales_account_id: string;
+    /** False for a fee the courier deducted without paying the order itself. */
+    marks_paid?: boolean;
+  }>;
   paid_at: string;
   source_filename: string;
   source_mime: string;
@@ -3241,7 +3245,9 @@ export interface NewCourierRemittance {
 export async function createCourierRemittance(input: NewCourierRemittance): Promise<CourierRemittance> {
   const expectedNet = Math.max(0, input.invoice.payable - input.additional_tax - input.other_deductions);
   const variance = Math.round((input.amount_received - expectedNet) * 100) / 100;
-  const matchedIds = [...new Set(input.lines.flatMap((line) => line.matched_order_id ? [line.matched_order_id] : []))];
+  const matchedIds = [...new Set(input.lines.flatMap((line) =>
+    line.matched_order_id && line.marks_paid !== false ? [line.matched_order_id] : []
+  ))];
 
   if (pool) {
     await ensureRemittanceSchema(pool);
@@ -3423,6 +3429,7 @@ export async function getPayoutEstimateData(): Promise<PayoutEstimateData> {
          join courier_remittances r on r.id = l.remittance_id
          join orders o on o.id = l.matched_order_id
          where r.paid_at > now() - interval '180 days'
+           and l.status !~* '^returned' -- a return charge is not a delivery tariff
          group by 1, 2, 3`
       ),
       pool.query(

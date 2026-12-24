@@ -127,3 +127,64 @@ test("recorded settlement keeps actual receipt separate from invoice payable", a
   assert.ok((await db.listCourierRemittances()).some((entry) => entry.invoice_no === "TEST-INVOICE-1"));
   assert.equal((await db.getCourierRemittanceFile(batch.id))?.data.toString(), "test workbook");
 });
+
+const NEW_HEADERS = ["Order Date", "Waybill ID", "Order No", "City", "COD Amount", "Collected COD", "Delivery Charge", "Return Charge", "Commission", "Weight (kg)", "Payable", "Status"];
+const NEW_FILE = "invoice-TRA-26-12-638155-orders.xlsx";
+const NEW_ROWS = [
+  NEW_HEADERS,
+  ["21/12/2026", "PAID", "DC-1", "Digana", "1,340.00", "1,340.00", "475.00", "0.00", "13.40", 1, "851.60", "Delivered"],
+  ["18/12/2026", "SHORT", "DC-2", "Galle", "1340.00", "0.00", "475.00", "0.00", "0.00", 1, "-475.00", "Delivered"],
+  ["06/12/2026", "BACK", "DC-3", "Yakkala", "0.00", "0.00", "0.00", "1.00", "0.00", 1, "-1.00", "Returned to Client"],
+  ["21/12/2026", "BANK", "DC-4", "Ragama", "0.00", "0.00", "475.00", "0.00", "0.00", 1, "-475.00", "Delivered"],
+];
+
+test("the December 2026 invoice layout is read, with its number from the file name", () => {
+  const parsed = parseCourierInvoiceRows(NEW_ROWS, NEW_FILE);
+  assert.equal(parsed.invoice_no, "TRA-26-12-638155");
+  assert.equal(parsed.lines[0].order_date, "2026-12-21");
+  assert.equal(parsed.gross_cod, 2680);
+  assert.equal(parsed.collected_cod, 1340);
+  assert.equal(parsed.commission, 13.4);
+  assert.equal(parsed.delivery_charges, 1426);
+  assert.equal(parsed.payable, -99.4);
+  assert.throws(() => parseCourierInvoiceRows(NEW_ROWS, "december.xlsx"), /original name/);
+});
+
+test("returns and uncollected COD deduct their fee but never mark the order paid", async () => {
+  delete process.env.DATABASE_URL;
+  const db = await import("../lib/db.ts");
+  const orders = {};
+  for (const waybill of ["PAID", "SHORT", "BACK", "BANK"]) {
+    const order = await db.createOrder({
+      sales_account_id: "00000000-0000-4000-8000-000000000002",
+      customer_name: waybill, phone_number: "0771234567", phone_2: "",
+      raw_address: "Test", parsed_address: "Test", city: "Colombo", city_id: null,
+      district: "Colombo", product_id: null, item_name: "Item", items: null,
+      product_price: 1340, shipping_fee: 0, discount: 0, total_cod: 1340,
+      payment_method: "cod", replaces_order_id: null,
+    });
+    await db.updateOrderStatus(order.id, "booked");
+    orders[waybill] = order;
+  }
+  const filtered = filterInvoiceToOwnedWaybills(
+    parseCourierInvoiceRows(NEW_ROWS, NEW_FILE),
+    Object.entries(orders).map(([waybill_id, order]) => ({
+      waybill_id, order_id: order.id, order_status: "booked", remitted_at: null, sales_account_id: order.sales_account_id,
+    }))
+  );
+  assert.equal(filtered.invoice.payable, -99.4);
+  assert.equal(filtered.return_count, 1);
+  assert.deepEqual(filtered.uncollected, [{ waybill_id: "SHORT", order_no: "DC-2", cod: 1340 }]);
+  const batch = await db.createCourierRemittance({
+    invoice: filtered.invoice, lines: filtered.lines, paid_at: "2026-12-25T00:00:00.000Z",
+    source_filename: NEW_FILE, source_mime: "", source_file: Buffer.from("x"),
+    additional_tax: 0, other_deductions: 0, amount_received: 0, cash_applied: false, notes: "",
+  });
+  assert.equal(batch.matched_count, 2);
+  const matches = await db.findRemittanceMatches(Object.values(orders).map((order) => order.id), []);
+  const state = Object.fromEntries(matches.map(({ order }) => [order.customer_name, [order.order_status, Boolean(order.remitted_at)]]));
+  assert.deepEqual(state, {
+    PAID: ["delivered", true], BANK: ["delivered", true],
+    SHORT: ["booked", false], BACK: ["booked", false],
+  });
+});

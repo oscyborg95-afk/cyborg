@@ -162,7 +162,8 @@ the delivery rescue card, with its dedupe key and outcome.
    6 PM the previous day and again on delivery morning if the call is unresolved.
    Only `Delivered` and `Returned to HO` finalize the order; branch reschedules
    never restock it. A cron can also drive the same flow: `POST /api/track/sync`.
-5. When the Friday courier payout lands, upload its `InvoiceDetails.xlsx` on `/orders`,
+5. When the Friday courier payout lands, upload its `.xlsx` invoice on `/orders`
+   (keep the courier's file name: newer invoices carry their number only there),
    verify delivery/commission/VAT deductions, enter the actual bank receipt, and record it.
    Bank cash increases by the actual net receipt—not gross COD. Disable the bank-cash switch
    when the balance was already updated manually.

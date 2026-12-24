@@ -30,7 +30,7 @@ async function readInvoice(form: FormData) {
   if (file.size <= 0 || file.size > MAX_INVOICE_BYTES) throw new Error("Invoice must be between 1 byte and 3 MB");
   const bytes = Buffer.from(await file.arrayBuffer());
   const rows = (await readSheet(bytes)) as InvoiceCell[][];
-  return { file, bytes, invoice: parseCourierInvoiceRows(rows) };
+  return { file, bytes, invoice: parseCourierInvoiceRows(rows, file.name) };
 }
 
 async function preview(form: FormData) {
@@ -102,6 +102,8 @@ export async function POST(req: NextRequest) {
         matched_count: result.matched_count,
         already_remitted_count: result.already_remitted_count,
         ignored: result.ignored,
+        uncollected: result.uncollected,
+        return_count: result.return_count,
         seller_breakdown: sellerBreakdown(result.lines, result.accounts),
       });
     }

@@ -22,6 +22,8 @@ interface InvoicePreview {
   matched_count: number;
   already_remitted_count: number;
   ignored: Array<{ waybill_id: string; order_no: string; reason: string }>;
+  uncollected: Array<{ waybill_id: string; order_no: string; cod: number }>;
+  return_count: number;
   seller_breakdown: Array<{
     sales_account_id: string; name: string; color: string; is_default: boolean;
     order_count: number; collected_cod: number; deductions: number; payable: number;
@@ -338,7 +340,7 @@ export function RemittancePanel({
 
         </div>
         <label className="flex min-h-11 w-full cursor-pointer items-center justify-center rounded-xl border-2 border-gold bg-white/70 px-4 py-2 text-center font-display text-sm font-extrabold text-ink transition hover:bg-white sm:w-auto sm:text-xs">
-          {busy ? "Reading…" : "📎 Choose InvoiceDetails.xlsx"}
+          {busy ? "Reading…" : "📎 Choose courier invoice (.xlsx)"}
           <input
             type="file"
             accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -377,8 +379,24 @@ export function RemittancePanel({
 
           <p className="font-display text-xs font-bold text-ink-soft">
             Invoice <span className="text-ink">{preview.invoice.invoice_no}</span> · {preview.matched_count} of {preview.source_line_count} rows belong to your shipped orders · {preview.ignored.length} ignored
-            {preview.already_remitted_count ? ` · ${preview.already_remitted_count} already recorded` : ""}.
+            {preview.already_remitted_count ? ` · ${preview.already_remitted_count} already recorded` : ""}
+            {preview.return_count ? ` · ${plural(preview.return_count, "return charge")} deducted` : ""}.
           </p>
+
+          {preview.uncollected.length > 0 && (
+            <details className="rounded-xl bg-flame-tint px-3 py-2">
+              <summary className="min-h-11 cursor-pointer font-display text-xs font-extrabold text-flame-dark sm:min-h-0">
+                ⚠️ {plural(preview.uncollected.length, "parcel")} marked delivered with no cash collected: {money(preview.uncollected.reduce((total, row) => total + row.cod, 0))} of COD is missing. Ask the courier about these. They stay unpaid when you record this payout.
+              </summary>
+              <div className="mt-2 max-h-48 space-y-1 overflow-y-auto">
+                {preview.uncollected.map((row) => (
+                  <p key={row.waybill_id} className="font-mono text-[10px] text-flame-dark">
+                    {row.waybill_id} — {row.order_no} — {money(row.cod)}
+                  </p>
+                ))}
+              </div>
+            </details>
+          )}
 
           {preview.seller_breakdown?.length > 0 && (
             <div className="grid gap-2 sm:grid-cols-2">
