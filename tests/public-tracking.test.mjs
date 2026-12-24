@@ -88,6 +88,55 @@ test("new-system answers read like old ones", () => {
   );
 });
 
+const branchOf = (...status_history) =>
+  extractPublicTrackingBranch(normalizePublicTrackingPayload({ data: { ...NEW_SYSTEM.data, status_history } }));
+
+test("the branch is read from the new system's history remarks", () => {
+  const assigned = {
+    name: "COLLECTED_FROM_WAREHOUSE",
+    remarks: "Weight is 1.00 KGs. \nOrder Assigned to KADUWELA Branch.",
+    added_date: "2026-12-22T01:13:42.155",
+  };
+  const dispatched = {
+    name: "DISPATCHED_TO_DESTINATION",
+    remarks: "Dispatched to Destination: KADUWELA Branch.",
+    added_date: "2026-12-22T01:16:01.266",
+  };
+  const received = {
+    name: "RECEIVED_AT_DESTINATION",
+    remarks: "Original Branch KADUWELA",
+    added_date: "2026-12-22T09:22:10.274776",
+  };
+  for (const row of [assigned, dispatched, received]) assert.equal(branchOf(row), "KADUWELA");
+  assert.equal(branchOf({ ...dispatched, remarks: "Dispatched to Destination: Kandy" }), "Kandy");
+  assert.equal(
+    branchOf({
+      name: "RECEIVED_AT_TEMPORARY_BRANCH",
+      remarks: "Temporary Branch Head Office (Customer Pickup). Original Branch Matale",
+      added_date: "2026-12-22T10:00:00",
+    }),
+    "Head Office (Customer Pickup)"
+  );
+});
+
+test("a re-routed parcel shows its latest branch, and riders are not branches", () => {
+  const first = { name: "RECEIVED_AT_DESTINATION", remarks: "Original Branch KANDY", added_date: "2026-12-20T09:00:00" };
+  const suggested = {
+    name: "DIFFERENT_DESTINATION",
+    remarks: "Order Suggested to Matale Branch.",
+    added_date: "2026-12-20T10:00:00",
+  };
+  const rerouted = {
+    name: "DISPATCHED_TO_DESTINATION",
+    remarks: "Dispatched to Destination: Matale Branch.",
+    added_date: "2026-12-21T01:00:00",
+  };
+  const rider = { name: "OUT_FOR_DELIVERY", remarks: "Assigned to A. Rider (Chilaw).", added_date: "2026-12-21T09:00:00" };
+  assert.equal(branchOf(suggested, first), "KANDY");
+  assert.equal(branchOf(first, suggested, rerouted, rider), "Matale");
+  assert.equal(branchOf(rider), null);
+});
+
 test("new-system timestamps take the old form, in Sri Lanka time", () => {
   assert.equal(courierLocalTimestamp("2026-12-21T09:50:21.121503"), "2026-12-21 09:50:21");
   assert.equal(courierLocalTimestamp("2026-12-21 00:13:59"), "2026-12-21 00:13:59");

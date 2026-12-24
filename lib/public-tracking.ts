@@ -114,6 +114,34 @@ function text(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
+// How the new system words the branch in its history remarks, by event name.
+// "DIFFERENT_DESTINATION: Order Suggested to X" is left out on purpose: the
+// parcel is not at X until a later event dispatches it there.
+const BRANCH_REMARKS: Record<string, RegExp> = {
+  COLLECTED_FROM_WAREHOUSE: /\bassigned to\s+(.+)$/i,
+  DISPATCHED_TO_DESTINATION: /\bdispatched to destination\s*:\s*(.+)$/i,
+  RECEIVED_AT_DESTINATION: /\boriginal branch\s+(.+)$/i,
+  RECEIVED_AT_TEMPORARY_BRANCH: /\btemporary branch\s+(.+?)\.?\s+original branch\b/i,
+};
+
+/**
+ * The new system has no branch field; the branch is only named in the history
+ * remarks. The latest event that names one wins, so a re-routed parcel shows
+ * its new branch.
+ */
+export function branchFromHistory(
+  history: Array<{ status_name: string; status_created_at: string; remarks: string | null }>
+): string | null {
+  let latest: { at: string; branch: string } | null = null;
+  for (const row of history) {
+    const pattern = BRANCH_REMARKS[row.status_name.trim().toUpperCase()];
+    const named = pattern && row.remarks?.replace(/\s+/g, " ").trim().match(pattern)?.[1];
+    const branch = named ? named.replace(/[\s.]+$/, "").replace(/\s+branch$/i, "").trim() : "";
+    if (branch && (!latest || row.status_created_at > latest.at)) latest = { at: row.status_created_at, branch };
+  }
+  return latest?.branch ?? null;
+}
+
 /** Reshape a new-system answer into the old one; old answers pass through. */
 export function normalizePublicTrackingPayload(payload: unknown): unknown {
   const data = (payload as { data?: unknown } | null)?.data;
@@ -135,7 +163,11 @@ export function normalizePublicTrackingPayload(payload: unknown): unknown {
           {
             ...details,
             current_status: text(details.current_status),
-            branch_name: text(details.branch_name) ?? text(details.branch) ?? text(details.current_branch),
+            branch_name:
+              text(details.branch_name) ??
+              text(details.branch) ??
+              text(details.current_branch) ??
+              branchFromHistory(history),
           },
         ],
       },

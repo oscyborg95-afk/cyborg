@@ -109,6 +109,7 @@ const ALIASES: Record<string, string> = {
   waththala: "wattala",
   hambantota: "hambanthota",
   avissawella: "avisawella",
+  awissavella: "avisawella",
   ruwanwella: "karawanella",
   karawanalla: "karawanella",
   ratmalana: "rathmalana",
