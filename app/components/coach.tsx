@@ -121,7 +121,7 @@ export function Coach({
       <div className="min-w-0 flex-1 pt-1.5">
         <SpeechBubble key={line.text} text={line.text} />
         {safeLines.length > 1 && (
-          <p className="mt-1 pl-2 font-display text-[10px] font-bold text-ink-soft/70">
+          <p className="mt-1 pl-2 font-display text-xs font-bold text-ink-soft">
             tap bubble for more · {(idx % safeLines.length) + 1}/{safeLines.length}
           </p>
         )}

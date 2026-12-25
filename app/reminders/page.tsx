@@ -108,7 +108,7 @@ export default function RemindersPage() {
                       type="button"
                       disabled={busyId === r.id}
                       onClick={() => void done(r.id)}
-                      className="ml-auto rounded-lg bg-frog px-3 py-1.5 font-display text-xs font-extrabold text-white"
+                      className="ml-auto rounded-lg bg-frog px-3 py-1.5 font-display text-xs font-extrabold text-on-bright"
                     >
                       {busyId === r.id ? "…" : "✓ Done"}
                     </button>

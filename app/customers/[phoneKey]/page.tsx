@@ -131,13 +131,13 @@ export default function CustomerDetailPage() {
             {orders.length > 0 && (
               <Link
                 href={`/?chat=${encodeURIComponent(customer.chat_id)}&reorder=${encodeURIComponent(customer.phone_key)}`}
-                className="btn3d flex min-h-11 items-center justify-center border-sky-dark bg-sky text-white"
+                className="btn3d flex min-h-11 items-center justify-center border-sky-edge bg-sky text-on-bright"
                 title="Open the chat with their last order's name, phone and address filled in"
               >
                 ↺ Reorder
               </Link>
             )}
-            <Link href={`/?chat=${encodeURIComponent(customer.chat_id)}`} className={`btn3d flex min-h-11 items-center justify-center border-grape-dark bg-grape text-white ${orders.length > 0 ? "" : "col-span-2"}`}>💬 Open chat</Link>
+            <Link href={`/?chat=${encodeURIComponent(customer.chat_id)}`} className={`btn3d flex min-h-11 items-center justify-center border-grape-edge bg-grape text-on-bright ${orders.length > 0 ? "" : "col-span-2"}`}>💬 Open chat</Link>
           </div>
         )}
       </header>
@@ -154,7 +154,7 @@ export default function CustomerDetailPage() {
         ].map(([value, label, color]) => (
           <Card key={label} className="p-3 sm:p-4">
             <div className={`font-display text-xl font-extrabold sm:text-2xl ${color}`}>{value}</div>
-            <div className="font-display text-[10px] font-bold uppercase text-ink-soft sm:text-xs">{label}</div>
+            <div className="font-display text-xs font-bold uppercase text-ink-soft">{label}</div>
           </Card>
         ))}
       </section>
@@ -208,7 +208,7 @@ export default function CustomerDetailPage() {
                 <div key={message.id} className={`flex ${message.fromMe ? "justify-end" : "justify-start"}`}>
                   <div className={`max-w-[85%] rounded-2xl border-2 px-3 py-2 ${message.fromMe ? "border-frog bg-pond" : "border-cardline bg-surface"}`}>
                     <p className="whitespace-pre-wrap break-words text-sm font-semibold text-ink">{message.body || `[${message.media || "media"}]`}</p>
-                    <p className="mt-1 text-right text-[10px] font-bold text-ink-soft">{timeAgo(message.timestamp * 1000)}</p>
+                    <p className="mt-1 text-right text-xs font-bold text-ink-soft">{timeAgo(message.timestamp * 1000)}</p>
                   </div>
                 </div>
               ))}

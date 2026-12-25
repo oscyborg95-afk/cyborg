@@ -249,13 +249,13 @@ function MissedRow({ item, busy, onClear }: { item: MissedOrder; busy: boolean; 
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="break-words font-display text-base font-extrabold text-ink">{nameOf(item)}</span>
             {item.sent_phone && (
-              <span className="rounded-lg bg-pond px-2 py-0.5 font-display text-[11px] font-extrabold text-frog-dark">Sent a phone number</span>
+              <span className="rounded-lg bg-pond px-2 py-0.5 font-display text-xs font-extrabold text-frog-dark">Sent a phone number</span>
             )}
             {item.double_checked && (
-              <span title="A stronger Gemini model read this chat a second time" className="rounded-lg bg-pond px-2 py-0.5 font-display text-[11px] font-extrabold text-frog-dark">✓ Double-checked</span>
+              <span title="A stronger Gemini model read this chat a second time" className="rounded-lg bg-pond px-2 py-0.5 font-display text-xs font-extrabold text-frog-dark">✓ Double-checked</span>
             )}
             {item.ordered_before && (
-              <span className="rounded-lg bg-sky-tint px-2 py-0.5 font-display text-[11px] font-extrabold text-sky-dark">Ordered before</span>
+              <span className="rounded-lg bg-sky-tint px-2 py-0.5 font-display text-xs font-extrabold text-sky-dark">Ordered before</span>
             )}
           </div>
           <p className="mt-0.5 text-xs font-bold text-ink-soft">

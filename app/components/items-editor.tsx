@@ -67,13 +67,13 @@ export function ItemsEditor({
                   className={
                     "rounded-full px-2.5 py-1 font-display text-xs font-bold transition active:scale-95 " +
                     (inCart
-                      ? "bg-frog text-white"
+                      ? "bg-frog text-on-bright"
                       : "bg-[#f2ede3] text-ink hover:bg-pond hover:text-frog-dark")
                   }
                 >
                   {inCart && <span className="mr-1 rounded-full bg-white/25 px-1.5">{inCart.qty}</span>}
                   {p.name} · Rs. {p.price}{" "}
-                  <span className={out ? "text-[#c04545]" : inCart ? "text-white/80" : "text-ink-soft"}>
+                  <span className={inCart ? "text-on-bright" : out ? "text-danger-ink" : "text-ink-soft"}>
                     ({out ? "out of stock!" : `${p.stock_units} left`})
                   </span>
                 </button>

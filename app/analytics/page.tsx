@@ -33,10 +33,13 @@ import {
   ProgressBar,
   ProgressRing,
 } from "../components/ui";
+import { useConfirm } from "../components/confirm-dialog";
 import { Coach, useColomboCountdown, type CoachLine } from "../components/coach";
 import { BadgeQueue, LevelUpOverlay, useCelebrations } from "../components/celebrations";
 
 const rs = (n: number) => `Rs. ${Math.round(n).toLocaleString("en-LK")}`;
+
+type SaveSpot = "details" | "welcome" | "templates";
 
 export default function QuestPage() {
   const [metrics, setMetrics] = useState<Metrics | null>(null);
@@ -44,23 +47,35 @@ export default function QuestPage() {
   const [products, setProducts] = useState<Product[]>([]);
   const [saving, setSaving] = useState(false);
   const [celebrate, setCelebrate] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [saveResult, setSaveResult] = useState<{ at: SaveSpot; ok: boolean; text: string } | null>(null);
   const welcomePhotos = useWelcomePhotos();
   const { levelUp, newBadges, dismissLevelUp, dismissBadges } = useCelebrations(metrics);
   const countdown = useColomboCountdown();
 
   const load = useCallback(async () => {
-    const [metricsRes, productsRes] = await Promise.all([
-      fetch("/api/metrics"),
-      fetch("/api/products"),
-    ]);
-    const data = await metricsRes.json();
-    if (metricsRes.ok) {
-      setMetrics(data.metrics);
-      setSettings(data.settings);
+    try {
+      const [metricsRes, productsRes] = await Promise.all([
+        fetch("/api/metrics"),
+        fetch("/api/products"),
+      ]);
+      const data = await metricsRes.json().catch(() => null);
+      if (metricsRes.ok && data) {
+        setMetrics(data.metrics);
+        setSettings(data.settings);
+      }
+      const productsData = await productsRes.json().catch(() => null);
+      if (productsRes.ok && productsData) setProducts(productsData.products);
+      setLoadFailed(!metricsRes.ok || !data);
+    } catch {
+      setLoadFailed(true);
     }
-    const productsData = await productsRes.json();
-    if (productsRes.ok) setProducts(productsData.products);
   }, []);
+
+  const retryLoad = async () => {
+    setLoadFailed(false); // back to the skeleton while it tries
+    await load();
+  };
 
   useEffect(() => {
     const timer = window.setTimeout(load, 0);
@@ -95,16 +110,56 @@ export default function QuestPage() {
     };
   }, [metrics]);
 
-  async function saveSettings() {
-    if (!settings) return;
+  // `at` is the button that was pressed, so the answer shows up beside it.
+  async function saveSettings(at: SaveSpot) {
+    if (!settings || saving) return;
     setSaving(true);
-    await fetch("/api/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(settings),
-    });
-    await load();
-    setSaving(false);
+    setSaveResult(null);
+    try {
+      const res = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(settings),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error(data?.error || `The server answered ${res.status}.`);
+      }
+      setSaveResult({ at, ok: true, text: "Saved" });
+      await load();
+    } catch (err) {
+      // No reload here: it would replace what was typed with the old values.
+      const reason = (err instanceof Error ? err.message : "No answer from the server").replace(/[.\s]*$/, ".");
+      setSaveResult({ at, ok: false, text: `Not saved. ${reason} What you typed is still here, so try again.` });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const saveNote = (at: SaveSpot) => saveResult?.at === at && (
+    <p
+      role={saveResult.ok ? "status" : "alert"}
+      className={`mt-3 rounded-xl px-3 py-2 text-sm font-bold ${
+        saveResult.ok ? "bg-pond text-frog-dark" : "bg-danger-bg text-danger-ink"
+      }`}
+    >
+      {saveResult.ok ? "✅" : "⚠️"} {saveResult.text}
+    </p>
+  );
+
+  if (loadFailed && (!metrics || !settings)) {
+    return (
+      <main className="mx-auto flex max-w-5xl flex-col items-center gap-2 px-4 py-16 text-center" role="alert">
+        <Froggy mood="thinking" size={96} />
+        <h1 className="font-display text-xl font-extrabold text-ink">Your quest did not load</h1>
+        <p className="max-w-sm text-sm font-semibold text-ink-soft">
+          Your orders and settings are safe. Check your connection, then try again.
+        </p>
+        <Button tone="frog" onClick={() => void retryLoad()} className="mt-2">
+          Try again
+        </Button>
+      </main>
+    );
   }
 
   if (!metrics || !settings) {
@@ -435,13 +490,13 @@ export default function QuestPage() {
               <span className="font-display text-xs font-extrabold leading-tight text-ink">
                 {b.name}
               </span>
-              <span className="font-display text-[10px] font-bold leading-tight text-ink-soft">
+              <span className="font-display text-xs font-bold leading-tight text-ink-soft">
                 {b.desc}
               </span>
               {!b.earned && b.target !== undefined && b.progress !== undefined && b.progress > 0 && (
                 <div className="mt-1 w-full">
                   <ProgressBar value={(b.progress / b.target) * 100} tone="var(--color-gold)" className="h-2" />
-                  <span className="font-display text-[9px] font-extrabold text-ink-soft">
+                  <span className="font-display text-xs font-extrabold text-ink-soft">
                     {b.progress.toLocaleString("en-LK")}/{b.target.toLocaleString("en-LK")}
                   </span>
                 </div>
@@ -635,15 +690,16 @@ export default function QuestPage() {
             onChange={(e) => setSettings({ ...settings, gemini_api_key: e.target.value })}
           />
         </label>
-        <p className="mt-1.5 font-display text-[11px] font-bold text-ink-soft">
+        <p className="mt-1.5 font-display text-xs font-bold text-ink-soft">
           {settings.gemini_api_key.trim()
             ? `${settings.gemini_api_key.split(/[\r\n]+/).filter((k) => k.trim()).length} key(s) saved — used before the server's built-in key.`
             : "No key set — parsing falls back to the server's GEMINI_API_KEY."}
         </p>
 
-        <Button tone="frog" onClick={saveSettings} disabled={saving} className="mt-5 w-full sm:w-auto">
+        <Button tone="frog" onClick={() => void saveSettings("details")} disabled={saving} className="mt-5 w-full sm:w-auto">
           {saving ? "Saving…" : "Save & recalculate"}
         </Button>
+        {saveNote("details")}
       </Card>
 
       {/* ── AUTOMATIC WELCOME FOR NEW CUSTOMERS ───────────────────── */}
@@ -675,13 +731,13 @@ export default function QuestPage() {
             return (
               <div key={key} className="rounded-xl border-2 border-cardline bg-cream/50 p-3">
                 <p className="mb-1 font-display text-sm font-extrabold text-ink">{meta.label}</p>
-                <p className="mb-2 font-display text-[11px] font-bold text-ink-soft">{meta.hint}</p>
+                <p className="mb-2 font-display text-xs font-bold text-ink-soft">{meta.hint}</p>
                 {(() => {
                   const versions = splitVariants(settings.templates?.[key] ?? "");
                   const linked = versions.filter(hasLink).length;
                   if (versions.length === 0) return null;
                   return (
-                    <p className="mb-2 font-display text-[11px] font-extrabold text-ink-soft">
+                    <p className="mb-2 font-display text-xs font-extrabold text-ink-soft">
                       {versions.length} version{versions.length === 1 ? "" : "s"}
                       {linked > 0 && (
                         <span className="ml-2 text-flame-dark">
@@ -725,9 +781,9 @@ export default function QuestPage() {
             return (
               <div key={key} className="rounded-xl border-2 border-dashed border-cardline bg-cream/50 p-3">
                 <p className="mb-1 font-display text-sm font-extrabold text-ink">{meta.label}</p>
-                <p className="mb-2 font-display text-[11px] font-bold text-ink-soft">{meta.hint}</p>
+                <p className="mb-2 font-display text-xs font-bold text-ink-soft">{meta.hint}</p>
                 {versions.length > 0 && (
-                  <p className="mb-2 font-display text-[11px] font-extrabold text-ink-soft">
+                  <p className="mb-2 font-display text-xs font-extrabold text-ink-soft">
                     {versions.length} version{versions.length === 1 ? "" : "s"}
                     {linked > 0 && (
                       <span className="ml-2 text-flame-dark">
@@ -755,12 +811,13 @@ export default function QuestPage() {
         {welcomePhotos.error && (
           <p className="mt-3 font-display text-xs font-extrabold text-flame-dark">⚠️ {welcomePhotos.error}</p>
         )}
-        <p className="mt-3 font-display text-[11px] font-bold text-ink-soft">
+        <p className="mt-3 font-display text-xs font-bold text-ink-soft">
           Photos save as soon as you pick them; the texts save with the button below.
         </p>
-        <Button tone="frog" onClick={saveSettings} disabled={saving} className="mt-4 w-full sm:w-auto">
+        <Button tone="frog" onClick={() => void saveSettings("welcome")} disabled={saving} className="mt-4 w-full sm:w-auto">
           {saving ? "Saving…" : "💾 Save welcome"}
         </Button>
+        {saveNote("welcome")}
       </Card>
 
       {/* ── WHATSAPP MESSAGE TEMPLATES ────────────────────────────── */}
@@ -791,7 +848,7 @@ export default function QuestPage() {
                   <p className="font-display text-sm font-extrabold text-ink">
                     {meta.label}
                     {overridden && (
-                      <span className="ml-2 rounded-full bg-grape-tint px-2 py-0.5 font-display text-[10px] font-extrabold text-grape-dark">
+                      <span className="ml-2 rounded-full bg-grape-tint px-2 py-0.5 font-display text-xs font-extrabold text-grape-dark">
                         customized
                       </span>
                     )}
@@ -800,7 +857,7 @@ export default function QuestPage() {
                     {meta.placeholders.map((ph) => (
                       <code
                         key={ph}
-                        className="rounded-md bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-sky-dark"
+                        className="rounded-md bg-white px-1.5 py-0.5 font-mono text-xs font-bold text-sky-dark"
                       >
                         {ph}
                       </code>
@@ -820,7 +877,7 @@ export default function QuestPage() {
                     )}
                   </div>
                 </div>
-                <p className="mb-2 font-display text-[11px] font-bold text-ink-soft">{meta.hint}</p>
+                <p className="mb-2 font-display text-xs font-bold text-ink-soft">{meta.hint}</p>
                 <textarea
                   rows={key === "shippedConfirmation" ? 7 : 4}
                   className="w-full rounded-xl border-2 border-cardline bg-surface px-3 py-2 text-base font-semibold text-ink outline-none focus:border-frog sm:text-sm"
@@ -836,9 +893,10 @@ export default function QuestPage() {
             );
           })}
         </div>
-        <Button tone="frog" onClick={saveSettings} disabled={saving} className="mt-4 w-full sm:w-auto">
+        <Button tone="frog" onClick={() => void saveSettings("templates")} disabled={saving} className="mt-4 w-full sm:w-auto">
           {saving ? "Saving…" : "💾 Save templates"}
         </Button>
+        {saveNote("templates")}
       </Card>
     </main>
   );
@@ -941,7 +999,7 @@ function MonthlyTrendCard({ months }: { months: MonthStat[] }) {
         <div className="hidden overflow-x-auto rounded-xl border border-cardline/60 sm:block" role="region" aria-label="Performance details table" tabIndex={0}>
           <table className="w-full min-w-[560px] border-separate border-spacing-y-1">
             <thead>
-              <tr className="font-display text-[10px] font-extrabold uppercase tracking-wide text-ink-soft">
+              <tr className="font-display text-xs font-extrabold uppercase tracking-wide text-ink-soft">
                 <th className="px-2 text-left">Month</th>
                 <th className="px-2 text-right">Shipped</th>
                 <th className="px-2 text-right">Delivered</th>
@@ -966,7 +1024,7 @@ function MonthlyTrendCard({ months }: { months: MonthStat[] }) {
                     <td className="rounded-l-xl px-2 py-2 font-extrabold text-ink">
                       {m.label}
                       {current && (
-                        <span className="ml-1.5 rounded-full bg-frog/20 px-1.5 py-0.5 text-[9px] font-extrabold text-frog-dark">
+                        <span className="ml-1.5 rounded-full bg-frog/20 px-1.5 py-0.5 text-xs font-extrabold text-frog-dark">
                           NOW
                         </span>
                       )}
@@ -1067,7 +1125,7 @@ function CustomerInsightsCard({ customers }: { customers: CustomerInsights }) {
               </p>
             </div>
           </div>
-          <p className="mb-1.5 font-display text-[10px] font-extrabold uppercase tracking-wide text-ink-soft">
+          <p className="mb-1.5 font-display text-xs font-extrabold uppercase tracking-wide text-ink-soft">
             Top customers
           </p>
           <div className="space-y-1.5">
@@ -1080,7 +1138,7 @@ function CustomerInsightsCard({ customers }: { customers: CustomerInsights }) {
                 <span className="min-w-0 flex-1 truncate font-display text-sm font-bold text-ink">
                   {c.name}
                 </span>
-                <span className="shrink-0 font-display text-[11px] font-bold text-ink-soft">
+                <span className="shrink-0 font-display text-xs font-bold text-ink-soft">
                   {c.orders} {c.orders === 1 ? "order" : "orders"}
                 </span>
                 <span className="shrink-0 font-display text-sm font-extrabold tabular-nums text-frog-dark">
@@ -1116,7 +1174,7 @@ function DeliverySpeedCard({ speed }: { speed: DeliverySpeed }) {
               {speed.avgDays}
             </span>
             <span className="font-display text-sm font-bold text-ink">days average</span>
-            <span className="ml-auto font-display text-[11px] font-bold text-ink-soft">
+            <span className="ml-auto font-display text-xs font-bold text-ink-soft">
               {speed.measured} parcels measured
             </span>
           </div>
@@ -1135,7 +1193,7 @@ function DeliverySpeedCard({ speed }: { speed: DeliverySpeed }) {
                     {slow ? "🐢 " : ""}
                     {d.name}
                   </span>
-                  <span className="shrink-0 font-display text-[11px] font-bold text-ink-soft">
+                  <span className="shrink-0 font-display text-xs font-bold text-ink-soft">
                     {d.count} {d.count === 1 ? "parcel" : "parcels"}
                   </span>
                   <span
@@ -1190,7 +1248,7 @@ function ProfitCard({ metrics }: { metrics: Metrics }) {
               onClick={() => setWin(k)}
               className={
                 "min-h-11 rounded-lg px-3 py-1 font-display text-xs font-extrabold transition xl:min-h-0 " +
-                (win === k ? "bg-frog text-white" : "text-ink-soft hover:text-ink")
+                (win === k ? "bg-frog text-on-bright" : "text-ink-soft hover:text-ink")
               }
             >
               {k === "month" ? "This month" : "Last 7 days"}
@@ -1271,7 +1329,7 @@ function ProfitCard({ metrics }: { metrics: Metrics }) {
           </p>
         </div>
       )}
-      <p className="mt-3 font-display text-[11px] font-bold text-ink-soft">
+      <p className="mt-3 font-display text-xs font-bold text-ink-soft">
         Revenue counts when a parcel is <em>delivered</em>. COGS uses each product&apos;s unit cost;
         courier fees come from your rate card in Settings. Set those to make these numbers real.
       </p>
@@ -1310,7 +1368,7 @@ function CashFlowCard({ cash }: { cash: CashFlow }) {
             {rs(cash.expectedLanding)}
           </span>
         </div>
-        <p className="mt-0.5 font-display text-[11px] font-bold text-ink-soft">
+        <p className="mt-0.5 font-display text-xs font-bold text-ink-soft">
           In-flight COD, discounted by your {cash.returnRatePct}% return rate — what the parcels
           riding right now should really bring in.
         </p>
@@ -1323,7 +1381,7 @@ function CashFlowCard({ cash }: { cash: CashFlow }) {
               {rs(cash.prepaidThisMonth)}
             </span>
           </div>
-          <p className="mt-0.5 font-display text-[11px] font-bold text-ink-soft">
+          <p className="mt-0.5 font-display text-xs font-bold text-ink-soft">
             {cash.prepaidThisMonthCount} order
             {cash.prepaidThisMonthCount === 1 ? "" : "s"} this month paid to your bank, not through the
             courier. Orders you marked not paid are left out; ones you haven&apos;t checked yet are
@@ -1408,14 +1466,14 @@ function CourierOverridesEditor({
       <summary className="cursor-pointer select-none px-4 py-2.5 font-display text-sm font-extrabold text-ink">
         Per-district overrides
         {count > 0 && (
-          <span className="ml-2 rounded-full bg-grape-tint px-2 py-0.5 font-display text-[10px] font-extrabold text-grape-dark">
+          <span className="ml-2 rounded-full bg-grape-tint px-2 py-0.5 font-display text-xs font-extrabold text-grape-dark">
             {count} set
           </span>
         )}
       </summary>
       <div className="grid grid-cols-1 gap-2 p-3 pt-0 min-[390px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-4">
         {DISTRICTS.map((d) => (
-          <label key={d} className="font-display text-sm font-bold text-ink-soft sm:text-[11px]">
+          <label key={d} className="font-display text-sm font-bold text-ink-soft sm:text-xs">
             {d}
             <input
               type="number"
@@ -1538,7 +1596,7 @@ function AdSpendCard({ metrics }: { metrics: Metrics }) {
             <button
               key={s.day}
               onClick={() => setDay(s.day)}
-              className="min-h-11 shrink-0 rounded-full bg-cream px-3 font-display text-sm font-bold text-ink-soft transition hover:bg-pond hover:text-frog-dark sm:min-h-0 sm:py-1 sm:text-[11px]"
+              className="min-h-11 shrink-0 rounded-full bg-cream px-3 font-display text-sm font-bold text-ink-soft transition hover:bg-pond hover:text-frog-dark sm:min-h-0 sm:py-1 sm:text-xs"
               title="Tap to edit"
             >
               {s.day.slice(5)} · {rs(s.amount)}
@@ -1567,12 +1625,13 @@ function PerfTile({
       <p className={"font-display text-xl font-extrabold " + (highlight ? "text-frog-dark" : "text-ink")}>
         {value}
       </p>
-      {sub && <p className="font-display text-[11px] font-bold text-ink-soft">{sub}</p>}
+      {sub && <p className="font-display text-xs font-bold text-ink-soft">{sub}</p>}
     </div>
   );
 }
 
 function ProductsCard({ products, onChanged }: { products: Product[]; onChanged: () => void }) {
+  const { confirm, confirmDialog } = useConfirm();
   const [draft, setDraft] = useState({ name: "", price: "", unit_cost: "", stock_units: "" });
   const [busy, setBusy] = useState(false);
   const [receivingId, setReceivingId] = useState<string | null>(null);
@@ -1605,7 +1664,14 @@ function ProductsCard({ products, onChanged }: { products: Product[]; onChanged:
   }
 
   async function remove(id: string, name: string) {
-    if (!confirm(`Delete "${name}"? Past orders keep their history.`)) return;
+    const ok = await confirm({
+      title: `Delete “${name}”?`,
+      message: "Past orders keep their history.",
+      confirmLabel: "Delete product",
+      cancelLabel: "Keep it",
+      danger: true,
+    });
+    if (!ok) return;
     await fetch(`/api/products/${id}`, { method: "DELETE" });
     onChanged();
   }
@@ -1615,6 +1681,7 @@ function ProductsCard({ products, onChanged }: { products: Product[]; onChanged:
 
   return (
     <Card className="p-4 sm:p-6">
+      {confirmDialog}
       <h2 className="mb-1 font-display text-lg font-extrabold text-ink">📦 Products &amp; stock</h2>
       <p className="mb-4 font-display text-xs font-bold text-ink-soft">
         Tap-to-fill presets in the dispatch form. Stock moves itself: −1 when an order books,
@@ -1624,7 +1691,7 @@ function ProductsCard({ products, onChanged }: { products: Product[]; onChanged:
 
       {products.length > 0 && (
         <div className="mb-4 space-y-2">
-          <div className="hidden grid-cols-[1fr_90px_90px_90px_70px] gap-2 px-1 font-display text-[10px] font-extrabold uppercase tracking-wide text-ink-soft sm:grid">
+          <div className="hidden grid-cols-[1fr_90px_90px_90px_70px] gap-2 px-1 font-display text-xs font-extrabold uppercase tracking-wide text-ink-soft sm:grid">
             <span>Product</span>
             <span>Price</span>
             <span>Unit cost</span>

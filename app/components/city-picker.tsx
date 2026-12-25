@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { CityOption } from "@/lib/cities-fallback";
+
+const MAX_MATCHES = 8;
 
 // One fetch per session, shared across every picker instance.
 let cache: CityOption[] | null = null;
@@ -55,10 +57,15 @@ export function CityPicker({
   }, []);
 
   const q = value.trim().toLowerCase();
-  const matches = (
-    q ? cities.filter((c) => c.text.toLowerCase().includes(q)) : cities
-  ).slice(0, 8);
-  const exact = cities.some((c) => c.text.toLowerCase() === q);
+  // Lowercase the ~2,800 names once per list, not on every keystroke.
+  const names = useMemo(() => cities.map((c) => c.text.toLowerCase()), [cities]);
+  const { matches, exact } = useMemo(() => {
+    const matches: CityOption[] = [];
+    for (let i = 0; i < names.length && matches.length < MAX_MATCHES; i++) {
+      if (names[i].includes(q)) matches.push(cities[i]);
+    }
+    return { matches, exact: names.includes(q) };
+  }, [cities, names, q]);
 
   return (
     <div ref={wrapRef} className="relative">

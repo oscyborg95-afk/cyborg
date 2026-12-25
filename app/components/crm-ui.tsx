@@ -6,7 +6,7 @@ export const fieldClass =
 export function StageBadge({ stage }: { stage: ChatStateValue | null }) {
   const label = (stage ?? "NEW").replaceAll("_", " ");
   return (
-    <span className="inline-flex rounded-lg bg-sky-tint px-2 py-1 font-display text-[10px] font-extrabold tracking-wide text-sky-dark">
+    <span className="inline-flex rounded-lg bg-sky-tint px-2 py-1 font-display text-xs font-extrabold tracking-wide text-sky-dark">
       {label}
     </span>
   );

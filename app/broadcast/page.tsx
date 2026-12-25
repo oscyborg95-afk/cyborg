@@ -5,6 +5,7 @@ import { phoneToChatId } from "@/lib/phone";
 import { customerRisk } from "@/lib/risk";
 import type { Order } from "@/lib/types";
 import { Froggy } from "../components/froggy";
+import { useConfirm } from "../components/confirm-dialog";
 import { Button, Card, ProgressBar } from "../components/ui";
 
 // Rate-limited WhatsApp broadcast to past customers (new-product launches,
@@ -28,6 +29,7 @@ interface Recipient {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export default function BroadcastPage() {
+  const { confirm, confirmDialog } = useConfirm();
   const [orders, setOrders] = useState<Order[]>([]);
   const [audience, setAudience] = useState<Audience>("delivered");
   const [skipRisky, setSkipRisky] = useState(true);
@@ -81,13 +83,13 @@ export default function BroadcastPage() {
 
   async function start() {
     if (!message.trim() || batch.length === 0 || running) return;
-    if (
-      !confirm(
-        `Send this message to ${batch.length} customer${batch.length === 1 ? "" : "s"}?\n\n` +
-          `It goes out one at a time over ~${Math.round((batch.length * 11.5) / 60)} min — keep this tab open.`
-      )
-    )
-      return;
+    const ok = await confirm({
+      title: `Send this message to ${batch.length} customer${batch.length === 1 ? "" : "s"}?`,
+      message: `It goes out one at a time over about ${Math.round((batch.length * 11.5) / 60)} min. Keep this tab open.`,
+      confirmLabel: `Send to ${batch.length}`,
+      danger: true,
+    });
+    if (!ok) return;
 
     setRunning(true);
     setDone(null);
@@ -126,6 +128,7 @@ export default function BroadcastPage() {
 
   return (
     <main className="mx-auto max-w-3xl space-y-5 p-4 pb-28 sm:p-6 sm:pb-6">
+      {confirmDialog}
       <header className="flex items-center gap-3">
         <Froggy mood={running ? "thinking" : "happy"} size={56} />
         <div>

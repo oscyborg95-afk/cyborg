@@ -50,8 +50,8 @@ export function Froggy({
         <ellipse cx="60" cy="86" rx="30" ry="24" fill="#eafbdc" />
 
         {/* feet */}
-        <ellipse cx="34" cy="108" rx="13" ry="8" fill="var(--color-frog-dark)" />
-        <ellipse cx="86" cy="108" rx="13" ry="8" fill="var(--color-frog-dark)" />
+        <ellipse cx="34" cy="108" rx="13" ry="8" fill="var(--color-frog-edge)" />
+        <ellipse cx="86" cy="108" rx="13" ry="8" fill="var(--color-frog-edge)" />
 
         {/* eye bumps */}
         <circle cx="40" cy="34" r="19" fill="var(--color-frog)" />

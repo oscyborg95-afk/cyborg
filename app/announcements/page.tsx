@@ -4,6 +4,7 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { useSearchParams } from "next/navigation";
 import type { AnnouncementAudience, AnnouncementRecipient } from "@/lib/announcements";
 import { Froggy } from "../components/froggy";
+import { useConfirm } from "../components/confirm-dialog";
 import { Button, Card, ProgressBar } from "../components/ui";
 import { fieldClass, timeAgo } from "../components/crm-ui";
 
@@ -87,6 +88,7 @@ export default function AnnouncementsPage() {
 }
 
 function AnnouncementComposer() {
+  const { confirm, confirmDialog } = useConfirm();
   const searchParams = useSearchParams();
   const initialAudience: AnnouncementAudience[] =
     searchParams.get("audience") === "pending" ? ["pending"] : ["booked"];
@@ -220,14 +222,13 @@ function AnnouncementComposer() {
   async function send() {
     if (!message.trim() || chosen.length === 0 || sending || overCap || blankFor.length > 0) return;
     const minutes = Math.max(1, Math.round((chosen.length * 11.5) / 60));
-    if (
-      !confirm(
-        `Send this message to ${chosen.length} customer${chosen.length === 1 ? "" : "s"}?\n\n` +
-          `It goes out one at a time over about ${minutes} min. You can close the tab — ` +
-          `anything left over is sent automatically later.`
-      )
-    )
-      return;
+    const ok = await confirm({
+      title: `Send this message to ${chosen.length} customer${chosen.length === 1 ? "" : "s"}?`,
+      message: `It goes out one at a time over about ${minutes} min. You can close the tab. Anything left over is sent automatically later.`,
+      confirmLabel: `Send to ${chosen.length}`,
+      danger: true,
+    });
+    if (!ok) return;
 
     setSending(true);
     setDone("");
@@ -304,6 +305,7 @@ function AnnouncementComposer() {
 
   return (
     <main className="mx-auto max-w-3xl space-y-5 p-4 pb-28 sm:p-6 sm:pb-6">
+      {confirmDialog}
       <header className="flex items-center gap-3">
         <Froggy mood={sending ? "thinking" : "happy"} size={56} />
         <div>
@@ -364,7 +366,7 @@ function AnnouncementComposer() {
                 <span className="block font-display text-sm font-extrabold">
                   {meta.icon} {meta.title}
                 </span>
-                <span className="mt-0.5 block font-display text-[11px] font-bold text-ink-soft">
+                <span className="mt-0.5 block font-display text-xs font-bold text-ink-soft">
                   {meta.blurb}
                 </span>
               </button>
@@ -424,17 +426,17 @@ function AnnouncementComposer() {
                       <span className="block break-words font-display text-sm font-extrabold text-ink">
                         {r.customer_name}
                         {r.order_ids.length > 1 && (
-                          <span className="ml-1 rounded-lg bg-grape-tint px-1.5 py-0.5 font-display text-[10px] font-extrabold uppercase text-grape-dark">
+                          <span className="ml-1 rounded-lg bg-grape-tint px-1.5 py-0.5 font-display text-xs font-extrabold uppercase text-grape-dark">
                             {r.order_ids.length} parcels
                           </span>
                         )}
                       </span>
-                      <span className="block break-words font-display text-[11px] font-bold text-ink-soft">
+                      <span className="block break-words font-display text-xs font-bold text-ink-soft">
                         {[r.order_nos.join(", "), r.city, r.tracking_ids.join(", ")]
                           .filter(Boolean)
                           .join(" · ")}
                       </span>
-                      <span className="block font-display text-[11px] font-bold text-ink-soft">
+                      <span className="block font-display text-xs font-bold text-ink-soft">
                         Rs. {r.total_cod} · {timeAgo(r.booked_at)}
                         {recent && (
                           <span className="ml-1 text-flame-dark">
@@ -468,7 +470,7 @@ function AnnouncementComposer() {
         />
 
         <div className="flex flex-wrap items-center gap-2">
-          <span className="font-display text-[11px] font-extrabold uppercase text-ink-soft">
+          <span className="font-display text-xs font-extrabold uppercase text-ink-soft">
             Insert:
           </span>
           {PLACEHOLDERS.map((p) => (
@@ -478,12 +480,12 @@ function AnnouncementComposer() {
               onClick={() => insertPlaceholder(p.token)}
               disabled={sending}
               title={p.hint}
-              className="min-h-9 rounded-lg border-2 border-cardline bg-surface px-2 py-1 font-display text-[11px] font-extrabold text-ink-soft transition hover:border-frog hover:text-frog-dark disabled:opacity-60"
+              className="min-h-9 rounded-lg border-2 border-cardline bg-surface px-2 py-1 font-display text-xs font-extrabold text-ink-soft transition hover:border-frog hover:text-frog-dark disabled:opacity-60"
             >
               {p.token}
             </button>
           ))}
-          <span className="ml-auto font-display text-[11px] font-bold text-ink-soft">
+          <span className="ml-auto font-display text-xs font-bold text-ink-soft">
             {message.length} characters
           </span>
         </div>
@@ -503,7 +505,7 @@ function AnnouncementComposer() {
         {message.trim() && previewFor && (
           <div className="rounded-xl border-2 border-cardline bg-surface-soft p-3">
             <div className="flex items-center justify-between gap-2">
-              <p className="font-display text-[11px] font-extrabold uppercase text-ink-soft">
+              <p className="font-display text-xs font-extrabold uppercase text-ink-soft">
                 Preview · {previewFor.customer_name}
               </p>
               <div className="flex items-center gap-1">
@@ -516,7 +518,7 @@ function AnnouncementComposer() {
                 >
                   ‹
                 </button>
-                <span className="font-display text-[11px] font-bold text-ink-soft">
+                <span className="font-display text-xs font-bold text-ink-soft">
                   {Math.min(previewIndex + 1, chosen.length)}/{chosen.length}
                 </span>
                 <button

@@ -296,7 +296,7 @@ function TransferRow({
             <Link href={`/orders/${row.id}`} className="font-display text-base font-extrabold text-ink hover:text-frog-dark hover:underline">
               {row.customer_name}
             </Link>
-            <span className={`rounded-lg px-2 py-0.5 font-display text-[11px] font-extrabold ${parcel.style}`}>{parcel.label}</span>
+            <span className={`rounded-lg px-2 py-0.5 font-display text-xs font-extrabold ${parcel.style}`}>{parcel.label}</span>
             {check !== "unchecked" && row.bank_checked_at && (
               <span className={`font-display text-xs font-extrabold ${check === "paid" ? "text-frog-dark" : "text-flame-dark"}`}>
                 {check === "paid" ? "✅ Paid" : "❌ Not paid"} · checked {shortDay(row.bank_checked_at)}

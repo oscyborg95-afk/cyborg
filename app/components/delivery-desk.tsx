@@ -111,13 +111,13 @@ function deliveryDateState(date: string | null): {
   if (date < today) {
     return {
       label: `${date} · overdue`,
-      className: "border-flame bg-flame text-white",
+      className: "border-flame bg-flame text-on-bright",
     };
   }
   if (date === today) {
     return {
       label: `${date} · today`,
-      className: "border-gold-dark bg-gold text-ink",
+      className: "border-gold-edge bg-gold text-on-bright",
     };
   }
   return {
@@ -157,7 +157,7 @@ function notificationBadge(
               : "not queued";
   return (
     <span
-      className={`rounded-lg px-2 py-1 font-display text-[10px] font-extrabold ${appearance}`}
+      className={`rounded-lg px-2 py-1 font-display text-xs font-extrabold ${appearance}`}
       title={`${recipient} WhatsApp notification status`}
     >
       {recipient === "Customer" ? "💬" : "🔔"} {recipient} {word}
@@ -222,11 +222,11 @@ function MessageAudit({ orderId }: { orderId: string }) {
         if ((event.currentTarget as HTMLDetailsElement).open && !jobs && !loading) load();
       }}
     >
-      <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 font-display text-sm font-extrabold text-ink outline-none hover:bg-cream/60 focus-visible:bg-cream/60 sm:min-h-0 sm:text-[11px]">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 font-display text-sm font-extrabold text-ink outline-none hover:bg-cream/60 focus-visible:bg-cream/60 sm:min-h-0 sm:text-xs">
         <span>
           💬 Messages sent for this order
           {duplicates > 0 && (
-            <span className="ml-2 rounded-lg bg-flame-tint px-2 py-0.5 text-[10px] text-flame-dark">
+            <span className="ml-2 rounded-lg bg-flame-tint px-2 py-0.5 text-xs text-flame-dark">
               {duplicates} repeat{duplicates === 1 ? "" : "s"} to customer
             </span>
           )}
@@ -235,27 +235,27 @@ function MessageAudit({ orderId }: { orderId: string }) {
       </summary>
       <div className="border-t border-cardline/60 px-3 py-2">
         {loading && (
-          <p className="font-display text-[11px] font-bold text-ink-soft">Loading…</p>
+          <p className="font-display text-xs font-bold text-ink-soft">Loading…</p>
         )}
         {error && (
-          <p role="alert" className="font-display text-[11px] font-extrabold text-flame-dark">
+          <p role="alert" className="font-display text-xs font-extrabold text-flame-dark">
             ⚠ {error}
           </p>
         )}
         {jobs?.length === 0 && !loading && (
-          <p className="font-display text-[11px] font-bold text-ink-soft">
+          <p className="font-display text-xs font-bold text-ink-soft">
             No WhatsApp messages have been queued for this order.
           </p>
         )}
         <ul className="space-y-1.5">
           {jobs?.map((job) => (
             <li key={job.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-              <span className="font-display text-[11px] font-extrabold text-ink">
+              <span className="font-display text-xs font-extrabold text-ink">
                 {NOTIFICATION_TYPE_LABEL[job.notification_type ?? "tracking"] ??
                   job.notification_type}
               </span>
               <span
-                className={`rounded px-1.5 py-0.5 font-display text-[10px] font-extrabold ${
+                className={`rounded px-1.5 py-0.5 font-display text-xs font-extrabold ${
                   job.status === "sent"
                     ? "bg-pond text-frog-dark"
                     : job.status === "failed"
@@ -267,15 +267,15 @@ function MessageAudit({ orderId }: { orderId: string }) {
               >
                 {job.status}
               </span>
-              <span className="font-mono text-[10px] font-bold text-ink-soft">
+              <span className="font-mono text-xs font-bold text-ink-soft">
                 {fmtDateTime(job.sent_at ?? job.created_at)}
               </span>
               {job.last_error && (
-                <span className="w-full font-display text-[10px] font-semibold text-flame-dark">
+                <span className="w-full font-display text-xs font-semibold text-flame-dark">
                   {job.last_error}
                 </span>
               )}
-              <span className="w-full truncate font-mono text-[9px] text-ink-soft/70">
+              <span className="w-full truncate font-mono text-xs text-ink-soft">
                 {job.dedupe_key}
               </span>
             </li>
@@ -296,7 +296,7 @@ function AttemptRiskRail({ attempt }: { attempt: number }) {
         : "text-frog-dark";
   return (
     <div className="min-w-[112px]" aria-label={`Delivery attempt ${attempt}`}>
-      <div className={`mb-1 font-display text-[10px] font-extrabold uppercase tracking-wider ${tone}`}>
+      <div className={`mb-1 font-display text-xs font-extrabold uppercase tracking-wider ${tone}`}>
         {attempt >= 3 ? `Attempt ${attempt} · final risk` : `Attempt ${attempt}`}
       </div>
       <div className="flex items-center gap-1">
@@ -304,10 +304,10 @@ function AttemptRiskRail({ attempt }: { attempt: number }) {
           const reached = step <= current;
           const colour =
             step === 3
-              ? "border-flame-dark bg-flame"
+              ? "border-flame-edge bg-flame"
               : step === 2
-                ? "border-gold-dark bg-gold"
-                : "border-frog-dark bg-frog";
+                ? "border-gold-edge bg-gold"
+                : "border-frog-edge bg-frog";
           return (
             <Fragment key={step}>
               {step > 1 && (
@@ -318,8 +318,8 @@ function AttemptRiskRail({ attempt }: { attempt: number }) {
                 />
               )}
               <span
-                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border-2 font-mono text-[10px] font-black ${
-                  reached ? `${colour} text-white` : "border-cardline bg-surface text-ink-soft"
+                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border-2 font-mono text-xs font-black ${
+                  reached ? `${colour} text-on-bright` : "border-cardline bg-surface text-ink-soft"
                 }`}
               >
                 {step === 3 ? "3+" : step}
@@ -453,8 +453,8 @@ export function DeliveryRescuePanel({
               <span
                 className={`flex h-9 w-9 items-center justify-center rounded-xl border-2 font-display text-lg ${
                   active.length
-                    ? "border-flame-dark bg-flame text-white"
-                    : "border-frog-dark bg-frog text-white"
+                    ? "border-flame-edge bg-flame text-on-bright"
+                    : "border-frog-edge bg-frog text-on-bright"
                 }`}
                 aria-hidden="true"
               >
@@ -521,7 +521,7 @@ export function DeliveryRescuePanel({
                 attempt.attempt_no >= 3
                   ? "!border-flame bg-flame-tint/35"
                   : attempt.attempt_no === 2
-                    ? "!border-gold-dark bg-gold/10"
+                    ? "!border-gold-edge bg-gold/10"
                     : "bg-surface";
               return (
                 <article
@@ -544,14 +544,14 @@ export function DeliveryRescuePanel({
                           <h3 className="font-display text-base font-extrabold text-ink">
                             {order.order_no ?? attempt.tracking_id} · {order.customer_name}
                           </h3>
-                          <span className="rounded-lg bg-surface-soft px-2 py-1 font-display text-[10px] font-extrabold text-ink">
+                          <span className="rounded-lg bg-surface-soft px-2 py-1 font-display text-xs font-extrabold text-ink">
                             {DELIVERY_STATUS_LABEL[attempt.status]}
                           </span>
                         </div>
                         <p className="mt-1 font-display text-xs font-bold text-ink-soft">
                           {attempt.reason || "Courier did not provide a reason"}
                         </p>
-                        <p className="mt-0.5 font-mono text-[10px] font-bold text-ink-soft">
+                        <p className="mt-0.5 font-mono text-xs font-bold text-ink-soft">
                           {attempt.tracking_id} · updated {fmtDateTime(attempt.last_event_at)}
                         </p>
                       </div>
@@ -560,19 +560,19 @@ export function DeliveryRescuePanel({
 
                     <div className="mt-3 flex flex-wrap items-center gap-2">
                       <span
-                        className={`rounded-lg border-2 px-2 py-1 font-display text-[10px] font-extrabold ${dateState.className}`}
+                        className={`rounded-lg border-2 px-2 py-1 font-display text-xs font-extrabold ${dateState.className}`}
                       >
                         📅 {dateState.label}
                       </span>
                       {notificationBadge("Customer", attempt.customer_notification_status)}
                       {notificationBadge("Owner", attempt.owner_notification_status)}
-                      <span className="rounded-lg bg-cream px-2 py-1 font-display text-[10px] font-extrabold text-ink-soft">
+                      <span className="rounded-lg bg-cream px-2 py-1 font-display text-xs font-extrabold text-ink-soft">
                         {CALL_STATUS_LABEL[attempt.call_status]}
                       </span>
                     </div>
 
                     {attempt.customer_replied_at && (
-                      <p className="mt-2 rounded-xl border-2 border-sky/40 bg-sky-tint px-3 py-2 font-display text-[11px] font-bold text-ink">
+                      <p className="mt-2 rounded-xl border-2 border-sky/40 bg-sky-tint px-3 py-2 font-display text-xs font-bold text-ink">
                         💬 Customer replied {fmtDateTime(attempt.customer_replied_at)}:{" "}
                         <span className="font-semibold">
                           &ldquo;{attempt.customer_reply}&rdquo;
@@ -584,7 +584,7 @@ export function DeliveryRescuePanel({
                       <div className="grid grid-cols-2 gap-2 sm:flex">
                         <a
                           href={`tel:${order.phone_number}`}
-                          className="btn3d flex min-h-11 items-center justify-center border-frog-dark bg-frog px-4 py-2 font-display text-sm font-extrabold text-white focus:outline-none focus:ring-2 focus:ring-frog focus:ring-offset-2 sm:min-w-32"
+                          className="btn3d flex min-h-11 items-center justify-center border-frog-edge bg-frog px-4 py-2 font-display text-sm font-extrabold text-on-bright focus:outline-none focus:ring-2 focus:ring-frog focus:ring-offset-2 sm:min-w-32"
                         >
                           ☎ Call now
                         </a>
@@ -592,13 +592,13 @@ export function DeliveryRescuePanel({
                           href={whatsappHref(order.phone_number)}
                           target="_blank"
                           rel="noreferrer"
-                          className="btn3d flex min-h-11 items-center justify-center border-sky-dark bg-sky px-3 py-2 font-display text-xs font-extrabold text-white focus:outline-none focus:ring-2 focus:ring-sky focus:ring-offset-2"
+                          className="btn3d flex min-h-11 items-center justify-center border-sky-edge bg-sky px-3 py-2 font-display text-xs font-extrabold text-on-bright focus:outline-none focus:ring-2 focus:ring-sky focus:ring-offset-2"
                         >
                           💬 WhatsApp
                         </a>
                       </div>
                       <div className="grid gap-2 sm:grid-cols-[minmax(140px,0.55fr)_1fr]">
-                        <label className="font-display text-[10px] font-extrabold uppercase tracking-wide text-ink-soft">
+                        <label className="font-display text-xs font-extrabold uppercase tracking-wide text-ink-soft">
                           Next delivery
                           <input
                             type="date"
@@ -612,7 +612,7 @@ export function DeliveryRescuePanel({
                             className="mt-1 min-h-11 w-full rounded-xl border-2 border-cardline bg-cream/50 px-3 py-2 font-display text-base font-bold text-ink outline-none focus:border-frog sm:min-h-10 sm:text-xs"
                           />
                         </label>
-                        <label className="font-display text-[10px] font-extrabold uppercase tracking-wide text-ink-soft">
+                        <label className="font-display text-xs font-extrabold uppercase tracking-wide text-ink-soft">
                           Call note
                           <input
                             value={notes}
@@ -624,7 +624,7 @@ export function DeliveryRescuePanel({
                                 [attempt.id]: event.target.value,
                               }))
                             }
-                            className="mt-1 min-h-11 w-full rounded-xl border-2 border-cardline bg-cream/50 px-3 py-2 font-display text-base font-bold text-ink outline-none placeholder:text-ink-soft/60 focus:border-frog sm:min-h-10 sm:text-xs"
+                            className="mt-1 min-h-11 w-full rounded-xl border-2 border-cardline bg-cream/50 px-3 py-2 font-display text-base font-bold text-ink outline-none placeholder:text-ink-soft focus:border-frog sm:min-h-10 sm:text-xs"
                           />
                         </label>
                       </div>
@@ -747,17 +747,17 @@ export function DeliveryRescuePanel({
                       <p className="truncate font-display text-sm font-extrabold text-ink">
                         {order.order_no ?? attempt.tracking_id} · {order.customer_name}
                       </p>
-                      <p className="truncate font-display text-[11px] font-bold text-ink-soft">
+                      <p className="truncate font-display text-xs font-bold text-ink-soft">
                         Attempt {attempt.attempt_no} · {DELIVERY_STATUS_LABEL[attempt.status]} ·{" "}
                         {attempt.reason || "No courier reason"} · {fmtDateTime(attempt.last_event_at)}
                       </p>
                       {attempt.call_notes && (
-                        <p className="mt-0.5 truncate font-display text-[11px] font-semibold text-ink-soft">
+                        <p className="mt-0.5 truncate font-display text-xs font-semibold text-ink-soft">
                           Note: {attempt.call_notes}
                         </p>
                       )}
                     </div>
-                    <span className="w-fit rounded-lg bg-surface-soft px-2 py-1 font-display text-[10px] font-extrabold text-ink-soft">
+                    <span className="w-fit rounded-lg bg-surface-soft px-2 py-1 font-display text-xs font-extrabold text-ink-soft">
                       {CALL_STATUS_LABEL[attempt.call_status]}
                     </span>
                     <Button
@@ -766,7 +766,7 @@ export function DeliveryRescuePanel({
                       onClick={() =>
                         patchAttempt(attempt, { action: "reopen" }, "Restored to active calls")
                       }
-                      className="min-h-11 w-full !px-3 !text-xs sm:min-h-0 sm:w-fit sm:!py-1 sm:!text-[10px]"
+                      className="min-h-11 w-full !px-3 !text-xs sm:min-h-0 sm:w-fit sm:!py-1"
                     >
                       Reopen
                     </Button>
@@ -824,12 +824,12 @@ export function TrackingHealthPanel({ health }: { health: TrackingHealth }) {
                     {problem.attempt ? ` · attempt ${problem.attempt}` : ""}
                     {` · ${timeAgo(problem.occurred_at)}`}
                   </div>
-                  <div className="truncate font-display text-[11px] font-semibold text-ink-soft">{problem.checkpoint}</div>
+                  <div className="truncate font-display text-xs font-semibold text-ink-soft">{problem.checkpoint}</div>
                 </div>
-                <span className={`rounded-full px-2 py-1 font-display text-[10px] font-extrabold ${problem.notification_status === "sent" ? "bg-pond text-frog-dark" : problem.notification_status === "failed" ? "bg-flame-tint text-flame-dark" : "bg-gold/20 text-gold-dark"}`}>
+                <span className={`rounded-full px-2 py-1 font-display text-xs font-extrabold ${problem.notification_status === "sent" ? "bg-pond text-frog-dark" : problem.notification_status === "failed" ? "bg-flame-tint text-flame-dark" : "bg-gold/20 text-gold-dark"}`}>
                   WhatsApp {problem.notification_status ?? "not queued"}
                 </span>
-                <a href={phoneLink(problem.phone_number)} target="_blank" rel="noreferrer" className="flex min-h-11 w-full items-center justify-center rounded-xl bg-frog px-3 py-2 font-display text-sm font-extrabold text-white sm:w-auto sm:text-xs">
+                <a href={phoneLink(problem.phone_number)} target="_blank" rel="noreferrer" className="flex min-h-11 w-full items-center justify-center rounded-xl bg-frog px-3 py-2 font-display text-sm font-extrabold text-on-bright sm:w-auto sm:text-xs">
                   Contact customer
                 </a>
               </div>
@@ -844,7 +844,7 @@ export function TrackingHealthPanel({ health }: { health: TrackingHealth }) {
 function HealthStat({ label, value, warn = false }: { label: string; value: string; warn?: boolean }) {
   return (
     <div className={`rounded-xl p-3 ${warn ? "bg-flame-tint" : "bg-cream/70"}`}>
-      <div className="font-display text-[10px] font-extrabold uppercase tracking-wide text-ink-soft">{label}</div>
+      <div className="font-display text-xs font-extrabold uppercase tracking-wide text-ink-soft">{label}</div>
       <div className={`mt-1 font-display text-sm font-extrabold ${warn ? "text-flame-dark" : "text-ink"}`}>{value}</div>
     </div>
   );

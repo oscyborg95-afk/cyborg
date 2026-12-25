@@ -86,7 +86,7 @@ export function GlobalSearch() {
       >
         <span aria-hidden="true">🔍</span>
         <span className="hidden truncate md:inline lg:hidden xl:inline">Waybill, name, phone…</span>
-        <kbd className="ml-auto hidden rounded-md border border-cardline bg-surface px-1.5 font-mono text-[11px] text-ink-soft md:inline lg:hidden xl:inline">/</kbd>
+        <kbd className="ml-auto hidden rounded-md border border-cardline bg-surface px-1.5 font-mono text-xs text-ink-soft md:inline lg:hidden xl:inline">/</kbd>
       </button>
       {open && <SearchOverlay initial={initial} onClose={() => setOpen(false)} />}
     </>
@@ -198,7 +198,7 @@ function SearchOverlay({ initial, onClose }: { initial: string; onClose: () => v
             enterKeyHint="search"
             autoComplete="off"
             spellCheck={false}
-            className="min-h-12 min-w-0 flex-1 bg-transparent font-display text-lg font-extrabold text-ink outline-none placeholder:text-ink-soft/70"
+            className="min-h-12 min-w-0 flex-1 bg-transparent font-display text-lg font-extrabold text-ink outline-none placeholder:text-ink-soft"
           />
           {loading && q.length >= 2 && <span className="text-xs font-bold text-ink-soft" aria-live="polite">Searching…</span>}
           <button
@@ -245,7 +245,7 @@ function SearchOverlay({ initial, onClose }: { initial: string; onClose: () => v
                         {result.city ? ` · ${result.city}` : ""}
                       </p>
                     </div>
-                    <span className={`shrink-0 rounded-lg px-2 py-1 font-display text-[11px] font-extrabold uppercase ${STATUS_PILL[result.order_status] ?? STATUS_PILL.cancelled}`}>
+                    <span className={`shrink-0 rounded-lg px-2 py-1 font-display text-xs font-extrabold uppercase ${STATUS_PILL[result.order_status] ?? STATUS_PILL.cancelled}`}>
                       {result.order_status}
                     </span>
                   </div>
@@ -254,7 +254,7 @@ function SearchOverlay({ initial, onClose }: { initial: string; onClose: () => v
                     {result.order_no && <span>{result.order_no}</span>}
                     {result.courier_branch && (
                       <span
-                        className="branch-chip inline-flex items-center gap-1 rounded-full border-2 px-2 py-0.5 font-display text-[11px] font-extrabold"
+                        className="branch-chip inline-flex items-center gap-1 rounded-full border-2 px-2 py-0.5 font-display text-xs font-extrabold"
                         style={{ "--branch-hue": branchHue(result.courier_branch) } as CSSProperties}
                       >
                         <span aria-hidden className="branch-chip-dot h-1.5 w-1.5 rounded-full" />

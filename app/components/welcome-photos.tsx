@@ -164,7 +164,7 @@ export function WelcomePhotoPicker({ slot, state }: { slot: number; state: Welco
 
   if (state.configured === false) {
     return (
-      <p className="mt-2 font-display text-[11px] font-bold text-ink-soft">
+      <p className="mt-2 font-display text-xs font-bold text-ink-soft">
         📷 Photos need storage — add OCI_MEDIA_PAR_URL to the app&rsquo;s environment variables.
       </p>
     );
@@ -181,7 +181,7 @@ export function WelcomePhotoPicker({ slot, state }: { slot: number; state: Welco
             >
               {/* eslint-disable-next-line @next/next/no-img-element -- private preview served by our own route */}
               <img src={`/api/welcome/photos/${m.id}`} alt={`Photo ${i + 1}`} className="h-full w-full object-cover" />
-              <span className="absolute left-1 top-1 rounded bg-ink/70 px-1 font-display text-[10px] font-extrabold text-white">
+              <span className="absolute left-1 top-1 rounded bg-black/70 px-1 font-display text-xs font-extrabold text-white">
                 {i + 1}
               </span>
               <div className="absolute inset-x-1 bottom-1 flex justify-between gap-1">
@@ -238,7 +238,7 @@ export function WelcomePhotoPicker({ slot, state }: { slot: number; state: Welco
         >
           {busy ? "Working…" : album.length ? "📷 Add more photos" : "📷 Add photos"}
         </button>
-        <span className="font-display text-[11px] font-bold text-ink-soft">
+        <span className="font-display text-xs font-bold text-ink-soft">
           {album.length > 0
             ? `${album.length}/${WELCOME_PHOTOS_PER_BOX} — sent as one album; this box's text is the first photo's caption.`
             : `Up to ${WELCOME_PHOTOS_PER_BOX} photos, sent as one album.`}

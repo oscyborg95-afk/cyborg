@@ -246,8 +246,8 @@ export default function FollowUpsPage() {
             <p className="font-display text-xl font-extrabold text-ink sm:text-2xl">
               {metric.value}
             </p>
-            <p className="text-[11px] font-extrabold uppercase text-ink-soft">{metric.label}</p>
-            <p className="mt-1 hidden text-[10px] font-semibold text-ink-soft sm:block">
+            <p className="text-xs font-extrabold uppercase text-ink-soft">{metric.label}</p>
+            <p className="mt-1 hidden text-xs font-semibold text-ink-soft sm:block">
               {metric.detail}
             </p>
           </Card>
@@ -276,7 +276,7 @@ export default function FollowUpsPage() {
               />
               <span className="font-display text-sm font-extrabold">days</span>
             </div>
-            <span className="mt-1 block font-body text-[11px] font-bold normal-case">
+            <span className="mt-1 block font-body text-xs font-bold normal-case">
               {settings.max_age_days === 0
                 ? "⚠️ No limit — even months-old chats get chased."
                 : `Anyone quiet longer than ${settings.max_age_days} days is left alone.`}
@@ -348,7 +348,7 @@ export default function FollowUpsPage() {
                 <h2 className="font-display text-lg font-extrabold text-ink">{info.title}</h2>
                 <p className="text-xs font-bold text-ink-soft">{info.blurb}</p>
               </div>
-              <span className={`shrink-0 rounded-lg px-2 py-1 font-display text-[10px] font-extrabold uppercase ${sequence.enabled ? "bg-pond text-frog-dark" : "bg-surface-soft text-ink-soft"}`}>
+              <span className={`shrink-0 rounded-lg px-2 py-1 font-display text-xs font-extrabold uppercase ${sequence.enabled ? "bg-pond text-frog-dark" : "bg-surface-soft text-ink-soft"}`}>
                 {sequence.enabled ? "On" : "Off"} · ▾
               </span>
             </summary>
@@ -371,7 +371,7 @@ export default function FollowUpsPage() {
                   className="rounded-2xl border-2 border-cardline bg-surface-soft p-3 sm:p-4"
                 >
                   <div className="mb-3 grid gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-3">
-                    <span className="rounded-lg bg-surface px-2 py-1 font-display text-[11px] font-extrabold uppercase text-ink-soft">
+                    <span className="rounded-lg bg-surface px-2 py-1 font-display text-xs font-extrabold uppercase text-ink-soft">
                       Step {stepIndex + 1}
                     </span>
                     <label className="grid grid-cols-[auto_5rem_auto] items-center gap-2 font-display text-xs font-extrabold text-ink-soft sm:flex">
@@ -394,7 +394,7 @@ export default function FollowUpsPage() {
                       hours {stepIndex === 0 ? "of silence" : "after the previous one"}
                     </label>
                   </div>
-                  <p className="mb-2 text-[11px] font-bold text-ink-soft">
+                  <p className="mb-2 text-xs font-bold text-ink-soft">
                     One of these is picked per customer, so no two people get identical text. Use{" "}
                     <code className="rounded bg-surface px-1">{"{{name}}"}</code> and{" "}
                     <code className="rounded bg-surface px-1">{"{{business}}"}</code>.
@@ -521,12 +521,12 @@ export default function FollowUpsPage() {
                   <p className="font-display text-sm font-extrabold text-ink">
                     {row.display_name || row.phone_key}
                   </p>
-                  <p className="text-[11px] font-bold text-ink-soft">
+                  <p className="text-xs font-bold text-ink-soft">
                     {SEQUENCE_INFO[row.trigger_state]?.title ?? row.trigger_state} · step{" "}
                     {row.step_index + 1} · next {timeAgo(row.next_run_at)}
                     {row.last_error ? ` · ⚠️ ${row.last_error}` : ""}
                   </p>
-                  <p className="text-[11px] font-extrabold text-ink-soft">
+                  <p className="text-xs font-extrabold text-ink-soft">
                     📅 messaged{" "}
                     {row.lead_day === colomboToday()
                       ? "today"
@@ -561,7 +561,7 @@ export default function FollowUpsPage() {
           <ul className="space-y-2">
             {sends.map((send) => (
               <li key={send.id} className="rounded-2xl border-2 border-cardline bg-surface-soft p-3">
-                <p className="font-display text-[11px] font-extrabold uppercase text-ink-soft">
+                <p className="font-display text-xs font-extrabold uppercase text-ink-soft">
                   {send.phone_key} · step {send.step_index + 1} · {timeAgo(send.sent_at)}
                 </p>
                 <p className="mt-1 whitespace-pre-wrap text-sm font-semibold text-ink">

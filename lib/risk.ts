@@ -1,4 +1,4 @@
-import type { Order, OrderStatus } from "./types";
+import type { Order, OrderStatus } from "./types.ts";
 
 // COD risk scoring from the customer's own order history.
 //

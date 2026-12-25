@@ -35,8 +35,16 @@ export function CancelOrderDialog({
   const [error, setError] = useState<string | null>(null);
   const firstRef = useRef<HTMLButtonElement>(null);
 
+  // Once, on opening; focus goes back to whatever opened the dialog.
   useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
     firstRef.current?.focus();
+    return () => {
+      if (opener?.isConnected) opener.focus();
+    };
+  }, []);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !busy) onClose();
     };

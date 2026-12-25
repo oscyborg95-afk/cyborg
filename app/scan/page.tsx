@@ -306,8 +306,8 @@ function useWakeLock(active: boolean) {
 // ---- Page ---------------------------------------------------------------------
 
 const TONE_STYLE: Record<Tone, { box: string; icon: string }> = {
-  ok: { box: "border-frog-dark bg-frog text-white", icon: "✅" },
-  warn: { box: "border-flame-dark bg-flame text-white", icon: "⚠️" },
+  ok: { box: "border-frog-edge bg-frog text-on-bright", icon: "✅" },
+  warn: { box: "border-flame-edge bg-flame text-on-bright", icon: "⚠️" },
   stop: { box: "border-red-900 bg-red-600 text-white", icon: "⛔" },
 };
 
@@ -574,7 +574,7 @@ export default function ScanPage() {
         {remindersDue > 0 && (
           <Link
             href="/reminders"
-            className="shrink-0 rounded-full bg-flame px-3 py-1.5 font-display text-sm font-extrabold text-white"
+            className="shrink-0 rounded-full bg-flame px-3 py-1.5 font-display text-sm font-extrabold text-on-bright"
           >
             ⏰ {remindersDue} due
           </Link>

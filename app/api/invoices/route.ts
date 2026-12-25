@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { listInvoiceBatch } from "@/lib/db";
+import { MAX_PICKED_INVOICES, parsePickedIds } from "@/lib/order-list";
 import { DUP_WINDOW_HOURS } from "@/lib/risk";
 
 // One invoice batch: the dispatched orders the printer shows, their tracking
@@ -29,6 +30,36 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(batch);
   } catch (err) {
     console.error("Invoice batch load failed", err);
+    return NextResponse.json(
+      { error: "Invoices could not be loaded. Please try again." },
+      { status: 500 }
+    );
+  }
+}
+
+// The same batch for a hand-picked set of orders (ticked on the Orders page).
+// Body: { ids: string[] }. A read, but POST because a few hundred ids do not fit
+// safely in a URL.
+export async function POST(req: NextRequest) {
+  const body = (await req.json().catch(() => null)) as { ids?: unknown } | null;
+  const ids = parsePickedIds(body?.ids);
+  if (!ids) {
+    return NextResponse.json(
+      { error: `Send between 1 and ${MAX_PICKED_INVOICES} order ids` },
+      { status: 400 }
+    );
+  }
+  try {
+    const batch = await listInvoiceBatch({
+      from: null,
+      to: null,
+      ids,
+      limit: MAX_PICKED_INVOICES,
+      windowHours: DUP_WINDOW_HOURS,
+    });
+    return NextResponse.json(batch);
+  } catch (err) {
+    console.error("Picked invoice load failed", err);
     return NextResponse.json(
       { error: "Invoices could not be loaded. Please try again." },
       { status: 500 }

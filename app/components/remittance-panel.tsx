@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { CourierRemittance } from "@/lib/types";
 import type { PayoutEstimate } from "@/lib/payout-estimate";
+import { useConfirm } from "./confirm-dialog";
 import { Button, Card } from "./ui";
 
 interface InvoiceSummary {
@@ -88,6 +89,7 @@ export function RemittancePanel({
   const [preview, setPreview] = useState<InvoicePreview | null>(null);
   const [history, setHistory] = useState<CourierRemittance[]>([]);
   const [summary, setSummary] = useState<PayoutSummary | null>(null);
+  const { confirm, confirmDialog } = useConfirm();
   const [amountReceived, setAmountReceived] = useState("");
   const [additionalTax, setAdditionalTax] = useState("0");
   const [otherDeductions, setOtherDeductions] = useState("0");
@@ -171,7 +173,13 @@ export function RemittancePanel({
   }, []); // load once; later refreshes happen after remittance/seller writes
 
   async function paySeller(payout: SellerPayout) {
-    if (!window.confirm(`Mark ${money(payout.amount_due)} paid to ${payout.sales_account.name}? This will settle ${payout.line_count} waybill${payout.line_count === 1 ? "" : "s"} and subtract it from bank cash.`)) return;
+    const ok = await confirm({
+      title: `Mark ${money(payout.amount_due)} paid to ${payout.sales_account.name}?`,
+      message: `This will settle ${payout.line_count} waybill${payout.line_count === 1 ? "" : "s"} and subtract it from bank cash.`,
+      confirmLabel: "Mark paid",
+      danger: true,
+    });
+    if (!ok) return;
     setSettlingId(payout.sales_account.id);
     setError(null);
     try {
@@ -258,6 +266,7 @@ export function RemittancePanel({
 
   return (
     <Card className="min-w-0 !border-gold bg-gold/10 p-4 sm:p-5">
+      {confirmDialog}
       <section aria-labelledby="payout-summary-title">
         <div className="mb-3">
           <h2 id="payout-summary-title" className="font-display text-lg font-extrabold text-ink">Courier paid you {summary ? money(summary.total_paid_to_me) : "—"}</h2>
@@ -278,17 +287,17 @@ export function RemittancePanel({
                 index === 0 ? "col-span-2 border-frog lg:col-span-1" : "border-cardline"
               }`}
             >
-              <p className="font-display text-[11px] font-extrabold uppercase tracking-wide text-ink-soft">{label}</p>
+              <p className="font-display text-xs font-extrabold uppercase tracking-wide text-ink-soft">{label}</p>
               <p className={`mt-1 font-display font-extrabold ${index === 0 ? "text-3xl" : "text-xl"} ${color}`}>{value === null ? "—" : money(Number(value))}</p>
-              <p className="mt-1 text-[11px] font-bold text-ink-soft">{note}</p>
+              <p className="mt-1 text-xs font-bold text-ink-soft">{note}</p>
             </div>
           ))}
         </div>
         {estimate && estimate.total.count > 0 && (
-          <div className="mt-2 rounded-xl border-2 border-gold/50 bg-white/60 p-3 text-[11px] font-bold text-ink-soft">
+          <div className="mt-2 rounded-xl border-2 border-gold/50 bg-white/60 p-3 text-xs font-bold text-ink-soft">
             <div className="grid gap-2 sm:grid-cols-2">
               <div className="rounded-lg bg-surface/60 px-3 py-2">
-                <p className="font-display text-[10px] font-extrabold uppercase tracking-wide">
+                <p className="font-display text-xs font-extrabold uppercase tracking-wide">
                   {estimate.next.overdue ? "Invoice due now" : "Next invoice"} · delivered to {invoiceDay(estimate.next.period_end)}
                 </p>
                 <p className="font-display text-lg font-extrabold text-frog-dark">{money(estimate.next.net)}</p>
@@ -297,7 +306,7 @@ export function RemittancePanel({
                 </p>
               </div>
               <div className="rounded-lg bg-surface/60 px-3 py-2">
-                <p className="font-display text-[10px] font-extrabold uppercase tracking-wide">Invoice after that</p>
+                <p className="font-display text-xs font-extrabold uppercase tracking-wide">Invoice after that</p>
                 <p className="font-display text-lg font-extrabold text-ink">{money(estimate.later.net)}</p>
                 <p>
                   {estimate.later.count === 0
@@ -320,7 +329,7 @@ export function RemittancePanel({
             </p>
           </div>
         )}
-        <div className="mt-2 grid gap-1 rounded-xl border border-gold/40 bg-white/50 p-2 text-[11px] font-bold text-ink-soft sm:grid-cols-2 lg:grid-cols-4">
+        <div className="mt-2 grid gap-1 rounded-xl border border-gold/40 bg-white/50 p-2 text-xs font-bold text-ink-soft sm:grid-cols-2 lg:grid-cols-4">
           <span className="flex items-center justify-between gap-3 rounded-lg bg-surface/60 px-2 py-1.5"><span>Invoice expected</span><strong className="text-ink">{summary ? money(summary.total_invoice_expected) : "—"}</strong></span>
           <span className="flex items-center justify-between gap-3 rounded-lg bg-surface/60 px-2 py-1.5"><span>Gross COD settled</span><strong className="text-ink">{summary ? money(summary.total_gross_cod) : "—"}</strong></span>
           <span className="flex items-center justify-between gap-3 rounded-lg bg-surface/60 px-2 py-1.5"><span>Courier deductions</span><strong className="text-gold-dark">{summary ? money(summary.courier_costs_and_deductions) : "—"}</strong></span>
@@ -369,7 +378,7 @@ export function RemittancePanel({
               ["My orders", preview.invoice.lines.length],
             ].map(([label, value]) => (
               <div key={String(label)} className="rounded-xl bg-white/70 p-2">
-                <p className="font-display text-[10px] font-extrabold uppercase text-ink-soft">{label}</p>
+                <p className="font-display text-xs font-extrabold uppercase text-ink-soft">{label}</p>
                 <p className="font-display text-sm font-extrabold text-ink">
                   {label === "My orders" ? value : money(Number(value))}
                 </p>
@@ -390,7 +399,7 @@ export function RemittancePanel({
               </summary>
               <div className="mt-2 max-h-48 space-y-1 overflow-y-auto">
                 {preview.uncollected.map((row) => (
-                  <p key={row.waybill_id} className="font-mono text-[10px] text-flame-dark">
+                  <p key={row.waybill_id} className="font-mono text-xs text-flame-dark">
                     {row.waybill_id} — {row.order_no} — {money(row.cod)}
                   </p>
                 ))}
@@ -406,7 +415,7 @@ export function RemittancePanel({
                     <span className="font-display text-sm font-extrabold text-ink">{seller.name}</span>
                     <span className="font-display text-lg font-extrabold text-frog-dark">{money(seller.payable)}</span>
                   </div>
-                  <p className="mt-1 text-[11px] font-bold text-ink-soft">
+                  <p className="mt-1 text-xs font-bold text-ink-soft">
                     {seller.order_count} waybill{seller.order_count === 1 ? "" : "s"} · {money(seller.collected_cod)} collected · {money(seller.deductions)} courier deductions
                   </p>
                 </div>
@@ -427,7 +436,7 @@ export function RemittancePanel({
               </summary>
               <div className="mt-2 max-h-36 space-y-1 overflow-y-auto">
                 {preview.ignored.map((row) => (
-                  <p key={`${row.waybill_id}:${row.order_no}`} className="font-mono text-[10px] text-ink-soft">
+                  <p key={`${row.waybill_id}:${row.order_no}`} className="font-mono text-xs text-ink-soft">
                     {row.waybill_id} — {row.reason}
                   </p>
                 ))}
@@ -482,16 +491,16 @@ export function RemittancePanel({
 
       <section className="mt-4 border-t-2 border-grape/30 pt-4" aria-labelledby="seller-payouts-title">
         <h3 id="seller-payouts-title" className="font-display text-sm font-extrabold text-ink">Seller payouts</h3>
-        <p className="mb-3 text-[11px] font-bold text-ink-soft">Only courier-remitted waybills appear here. Paying locks each line against double payment.</p>
+        <p className="mb-3 text-xs font-bold text-ink-soft">Only courier-remitted waybills appear here. Paying locks each line against double payment.</p>
         <div className="space-y-2">
           {sellerPayouts.filter((payout) => payout.line_count > 0).length === 0 ? (
-            <div className="rounded-xl border-2 border-dashed border-cardline bg-white/40 p-4 text-center text-xs font-bold text-ink-soft">No seller money is awaiting payout.</div>
+            <div className="rounded-xl border-2 border-dashed border-cardline bg-white/50 p-4 text-center text-xs font-bold text-ink-soft">No seller money is awaiting payout.</div>
           ) : sellerPayouts.filter((payout) => payout.line_count > 0).map((payout) => (
             <div key={payout.sales_account.id} className="rounded-xl border-2 border-grape/30 bg-grape-tint/30 p-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <p className="font-display text-sm font-extrabold text-ink">{payout.sales_account.name}</p>
-                  <p className="text-[11px] font-bold text-ink-soft">{payout.line_count} unpaid waybill{payout.line_count === 1 ? "" : "s"}</p>
+                  <p className="text-xs font-bold text-ink-soft">{payout.line_count} unpaid waybill{payout.line_count === 1 ? "" : "s"}</p>
                 </div>
                 <div className="text-right">
                   <p className="font-display text-xl font-extrabold text-grape-dark">{money(payout.amount_due)}</p>
@@ -504,7 +513,7 @@ export function RemittancePanel({
                 <summary className="cursor-pointer font-display text-xs font-extrabold text-ink-soft">View waybills</summary>
                 <div className="mt-2 max-h-40 space-y-1 overflow-y-auto">
                   {payout.lines.map((line) => (
-                    <p key={line.remittance_line_id} className="flex justify-between gap-3 font-mono text-[10px] text-ink-soft">
+                    <p key={line.remittance_line_id} className="flex justify-between gap-3 font-mono text-xs text-ink-soft">
                       <span>{line.waybill_id} · {line.order_no || line.customer_name}</span><strong>{money(line.amount)}</strong>
                     </p>
                   ))}
@@ -535,12 +544,12 @@ export function RemittancePanel({
         <div className="mb-2 flex items-end justify-between gap-3">
           <div>
             <h3 id="settlement-history-title" className="font-display text-sm font-extrabold text-ink">Recent courier settlements</h3>
-            <p className="text-[11px] font-bold text-ink-soft">Actual receipt, expected amount and courier deductions.</p>
+            <p className="text-xs font-bold text-ink-soft">Actual receipt, expected amount and courier deductions.</p>
           </div>
           <span className="font-display text-xs font-extrabold text-ink-soft">{history.length} saved</span>
         </div>
         {history.length === 0 ? (
-          <div className="rounded-xl border-2 border-dashed border-cardline bg-white/40 p-6 text-center text-xs font-bold text-ink-soft">No courier payouts have been recorded yet.</div>
+          <div className="rounded-xl border-2 border-dashed border-cardline bg-white/50 p-6 text-center text-xs font-bold text-ink-soft">No courier payouts have been recorded yet.</div>
         ) : (
           <>
           <div className="space-y-3 sm:hidden" aria-label="Recent courier settlements">
@@ -580,7 +589,7 @@ export function RemittancePanel({
           </div>
           <div className="hidden overflow-x-auto rounded-xl border-2 border-cardline bg-white/60 sm:block">
             <table className="w-full min-w-[720px] text-left font-display text-xs">
-              <thead className="border-b-2 border-cardline bg-surface-soft text-[10px] uppercase text-ink-soft">
+              <thead className="border-b-2 border-cardline bg-surface-soft text-xs uppercase text-ink-soft">
                 <tr>
                   <th className="px-3 py-2">Paid date / invoice</th>
                   <th className="px-3 py-2">Actual cash received</th>
@@ -601,8 +610,8 @@ export function RemittancePanel({
                     Number(batch.other_deductions || 0);
                   return (
                     <tr key={batch.id} className="text-ink">
-                      <td className="px-3 py-3"><strong>{new Date(batch.paid_at).toLocaleDateString("en-LK", { timeZone: "Asia/Colombo" })}</strong><br /><span className="text-[10px] text-ink-soft">{batch.invoice_no}</span></td>
-                      <td className="px-3 py-3 font-extrabold text-frog-dark">{money(batch.amount_received)}{!batch.cash_applied && <><br /><span className="text-[10px] text-ink-soft">bank unchanged</span></>}</td>
+                      <td className="px-3 py-3"><strong>{new Date(batch.paid_at).toLocaleDateString("en-LK", { timeZone: "Asia/Colombo" })}</strong><br /><span className="text-xs text-ink-soft">{batch.invoice_no}</span></td>
+                      <td className="px-3 py-3 font-extrabold text-frog-dark">{money(batch.amount_received)}{!batch.cash_applied && <><br /><span className="text-xs text-ink-soft">bank unchanged</span></>}</td>
                       <td className="px-3 py-3">{money(batch.invoice_payable)}</td>
                       <td className="px-3 py-3">{money(batch.gross_cod)}</td>
                       <td className="px-3 py-3 text-gold-dark">{money(deductions)}</td>

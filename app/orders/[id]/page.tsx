@@ -274,7 +274,7 @@ export default function OrderViewPage() {
                     <a href={phoneHref(phone)} className="flex min-h-11 min-w-0 flex-1 items-center gap-2 whitespace-nowrap rounded-lg px-2 font-mono text-base font-extrabold text-ink hover:text-frog-dark">
                       📞 {phone}
                     </a>
-                    <a href={waHref(phone)} target="_blank" rel="noreferrer" className="flex min-h-11 items-center rounded-lg bg-frog px-3 font-display text-xs font-extrabold text-white" aria-label={`WhatsApp ${phone}`}>
+                    <a href={waHref(phone)} target="_blank" rel="noreferrer" className="flex min-h-11 items-center rounded-lg bg-frog px-3 font-display text-xs font-extrabold text-on-bright" aria-label={`WhatsApp ${phone}`}>
                       WhatsApp
                     </a>
                   </div>

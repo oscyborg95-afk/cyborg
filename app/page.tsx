@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { io, type Socket } from "socket.io-client";
 import { DISTRICTS, shippingFeeFor } from "@/lib/districts";
@@ -30,6 +30,7 @@ import type {
   WaMessage,
 } from "@/lib/types";
 import { Froggy } from "./components/froggy";
+import { useConfirm } from "./components/confirm-dialog";
 import { Button, Card, Confetti } from "./components/ui";
 import { CityPicker } from "./components/city-picker";
 import { ItemsEditor } from "./components/items-editor";
@@ -88,7 +89,16 @@ const inputCls =
 
 // --- WhatsApp-style time formatting -----------------------------------------
 
+// Built once: creating a formatter is ~60x slower than using one, and the inbox
+// formats up to 1,000 timestamps per render.
 const timeFmt = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
+const weekdayFmt = new Intl.DateTimeFormat("en-US", { weekday: "short" });
+const dateFmt = new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "2-digit" });
+const dayLabelFmt = new Intl.DateTimeFormat("en-GB", {
+  weekday: "short",
+  day: "numeric",
+  month: "short",
+});
 
 function startOfDay(ts: number): number {
   const d = new Date(ts);
@@ -103,8 +113,8 @@ function fmtChatTime(ts: number, now: number): string {
   if (ts >= today) return timeFmt.format(ts);
   if (ts >= today - 86_400_000) return "Yesterday";
   if (ts >= today - 6 * 86_400_000)
-    return new Intl.DateTimeFormat("en-US", { weekday: "short" }).format(ts);
-  return new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "2-digit" }).format(ts);
+    return weekdayFmt.format(ts);
+  return dateFmt.format(ts);
 }
 
 // Day-separator label between message groups.
@@ -112,20 +122,16 @@ function fmtDayLabel(ts: number, now: number): string {
   const today = startOfDay(now);
   if (ts >= today) return "Today";
   if (ts >= today - 86_400_000) return "Yesterday";
-  return new Intl.DateTimeFormat("en-GB", {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-  }).format(ts);
+  return dayLabelFmt.format(ts);
 }
 
 // Delivery ticks for our own messages: 🕓 pending, ✓ sent, ✓✓ delivered, ✓✓ read.
 function Ticks({ status }: { status?: number }) {
   if (status === undefined) return null;
-  if (status <= 1) return <span className="text-[10px] opacity-70">🕓</span>;
+  if (status <= 1) return <span className="text-xs opacity-70">🕓</span>;
   const read = status >= 4;
   return (
-    <span className={"text-[11px] font-extrabold " + (read ? "text-[#53bdeb]" : "opacity-70")}>
+    <span className={"text-xs font-extrabold " + (read ? "text-[#53bdeb]" : "opacity-70")}>
       {status >= 3 ? "✓✓" : "✓"}
     </span>
   );
@@ -233,7 +239,7 @@ function Avatar({ jid, name, size = 44 }: { jid: string; name: string; size?: nu
   return (
     <div
       ref={setProbe}
-      className="flex shrink-0 items-center justify-center rounded-full font-display font-extrabold text-white"
+      className="flex shrink-0 items-center justify-center rounded-full font-display font-extrabold text-on-bright"
       style={{ width: size, height: size, background: tone, fontSize: size * 0.38 }}
     >
       {initials || "?"}
@@ -319,7 +325,177 @@ type MobileView = "inbox" | "chat" | "dispatch";
 const PANE_DEPTH: Record<MobileView, number> = { inbox: 0, chat: 1, dispatch: 2 };
 const isPaneStackLayout = () => !window.matchMedia("(min-width: 1280px)").matches;
 
+// --- Inbox and conversation lists --------------------------------------------
+// Memoized so typing in the dispatch form or message box, whose state lives in
+// Workspace, does not re-render every chat and message on each keystroke. Keep
+// the props referentially stable or the memo does nothing.
+
+const ChatRow = memo(function ChatRow({
+  chat,
+  chatState,
+  active,
+  now,
+  onSelect,
+}: {
+  chat: WaChat;
+  chatState: ChatState | undefined;
+  active: boolean;
+  now: number;
+  onSelect: (chatId: string) => void;
+}) {
+  const badge = STATE_BADGES[chatState?.state ?? "NEW"];
+  const stale = isStaleState(chatState, now);
+  return (
+    <button
+      onClick={() => onSelect(chat.id)}
+      className={
+        "flex min-h-[4.75rem] w-full items-center gap-3 border-b border-cardline/60 px-3 py-3 text-left transition hover:bg-pond/40 xl:min-h-0 xl:gap-2.5 xl:py-2.5 " +
+        (active ? "bg-pond/70" : "")
+      }
+    >
+      <Avatar jid={chat.id} name={chat.name} size={42} />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center justify-between gap-2">
+          <span
+            className={
+              "truncate font-display text-base text-ink xl:text-sm " +
+              (chat.unreadCount > 0 ? "font-extrabold" : "font-bold")
+            }
+          >
+            {chat.name}
+          </span>
+          <span
+            className={
+              "shrink-0 font-display text-xs font-bold " +
+              (chat.unreadCount > 0 ? "text-frog-dark" : "text-ink-soft")
+            }
+          >
+            {fmtChatTime(chat.timestamp, now)}
+          </span>
+        </div>
+        <div className="mt-0.5 flex items-center justify-between gap-2">
+          <p
+            className={
+              "truncate text-sm xl:text-xs " +
+              (chat.unreadCount > 0
+                ? "font-bold text-ink"
+                : "font-semibold text-ink-soft")
+            }
+          >
+            {chat.lastMessage}
+          </p>
+          <span className="flex shrink-0 items-center gap-1">
+            {chat.unreadCount > 0 && (
+              <span className="flex h-4.5 min-w-[18px] items-center justify-center rounded-full bg-frog px-1 font-display text-xs font-extrabold leading-none text-on-bright">
+                {chat.unreadCount}
+              </span>
+            )}
+            <span
+              className={`rounded-full px-1.5 py-0.5 font-display text-xs font-extrabold ${badge.className}`}
+            >
+              {badge.label}
+            </span>
+          </span>
+        </div>
+        {stale && chatState && (
+          <p className="mt-0.5 font-display text-xs font-extrabold text-gold-dark">
+            ⏰ stuck {hoursStuck(chatState, now)}h — send a nudge
+          </p>
+        )}
+      </div>
+    </button>
+  );
+});
+
+const ChatList = memo(function ChatList({
+  chats,
+  states,
+  activeChatId,
+  now,
+  onSelect,
+}: {
+  chats: WaChat[];
+  states: Record<string, ChatState>;
+  activeChatId: string | null;
+  now: number;
+  onSelect: (chatId: string) => void;
+}) {
+  return chats.map((chat) => (
+    <ChatRow
+      key={chat.id}
+      chat={chat}
+      chatState={states[chatIdToPhone(chat.id)]}
+      active={chat.id === activeChatId}
+      now={now}
+      onSelect={onSelect}
+    />
+  ));
+});
+
+const MessageList = memo(function MessageList({
+  messages,
+  now,
+}: {
+  messages: WaMessage[];
+  now: number;
+}) {
+  return (
+    <>
+      {messages.map((m, i) => {
+        const prev = messages[i - 1];
+        const newDay = !prev || startOfDay(prev.timestamp) !== startOfDay(m.timestamp);
+        // Media placeholders ("[photo]") aren't captions — hide them
+        // under the rendered media; real captions show below the image.
+        const isPlaceholder = /^\[(photo|video|voice note|document|sticker|location)\]$/.test(
+          m.body
+        );
+        return (
+          <div key={m.id}>
+            {newDay && (
+              <div className="my-3 flex justify-center">
+                <span className="rounded-full bg-white px-3 py-1 font-display text-xs font-extrabold uppercase tracking-wide text-ink-soft shadow-sm">
+                  {fmtDayLabel(m.timestamp, now)}
+                </span>
+              </div>
+            )}
+            <div className={m.fromMe ? "flex justify-end" : "flex justify-start"}>
+              <div
+                className={
+                "max-w-[88%] rounded-2xl px-3 py-2 text-[15px] font-semibold shadow-sm sm:max-w-[82%] xl:max-w-[70%] xl:text-sm " +
+                  (m.fromMe
+                    ? "rounded-br-md bg-frog text-on-bright"
+                    : "rounded-bl-md border-2 border-cardline bg-white text-ink")
+                }
+              >
+                {m.media ? (
+                  <div className="space-y-1.5">
+                    <MediaBubble msg={m} />
+                    {!isPlaceholder && <p className="whitespace-pre-wrap">{m.body}</p>}
+                  </div>
+                ) : (
+                  <p className="whitespace-pre-wrap">{m.body}</p>
+                )}
+                <div
+                  className={
+                    "mt-0.5 flex items-center justify-end gap-1 text-xs font-bold " +
+                    (m.fromMe ? "text-on-bright/85" : "text-ink-soft")
+                  }
+                >
+                  <span>{timeFmt.format(m.timestamp)}</span>
+                  {m.fromMe && <Ticks status={m.status} />}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })}
+    </>
+  );
+});
+
 export default function Workspace() {
+  const { confirm, confirmDialog } = useConfirm();
+  const [checkingConnection, setCheckingConnection] = useState(false);
   const [mobileView, setMobileView] = useState<MobileView>("inbox");
   const [chats, setChats] = useState<WaChat[]>([]);
   const [activeChatId, setActiveChatId] = useState<null | string>(null);
@@ -437,13 +613,19 @@ export default function Workspace() {
   const activeChat = chats.find((c) => c.id === activeChatId) ?? null;
   const activePhone = activeChatId ? chatIdToPhone(activeChatId) : null;
   const activeState: ChatStateValue = (activePhone && states[activePhone]?.state) || "NEW";
-  const activeOrders = orders.filter(
-    (order) =>
-      activePhone &&
-      (phoneKey(order.phone_number) === phoneKey(activePhone) ||
-        (order.phone_2 && phoneKey(order.phone_2) === phoneKey(activePhone)))
+  const activeOrders = useMemo(() => {
+    if (!activePhone) return [];
+    const key = phoneKey(activePhone);
+    return orders.filter(
+      (order) =>
+        phoneKey(order.phone_number) === key ||
+        (order.phone_2 && phoneKey(order.phone_2) === key)
+    );
+  }, [orders, activePhone]);
+  const activeRisk = useMemo(
+    () => (activePhone ? customerRisk(orders, activePhone) : null),
+    [orders, activePhone]
   );
-  const activeRisk = activePhone ? customerRisk(orders, activePhone) : null;
   // Phone key for "Same details as last order". A privacy-ID chat has no
   // number to look up unless the customer profile handed one over.
   const activeReorderKey = activeChatId
@@ -575,6 +757,18 @@ export default function Workspace() {
       // Worker unreachable — the "offline" banner (driven by /api/whatsapp/chats) covers this.
     }
   }, []);
+
+  // "Check again" on the not-connected notice.
+  async function checkConnection() {
+    setCheckingConnection(true);
+    try {
+      await Promise.all([loadChats(), loadWaStatus()]);
+    } catch {
+      // Still unreachable: the notice stays up.
+    } finally {
+      setCheckingConnection(false);
+    }
+  }
 
   // Initial load + realtime socket.
   useEffect(() => {
@@ -740,7 +934,7 @@ export default function Workspace() {
     prevWaReadyRef.current = waReady;
   }, [waReady]);
 
-  async function selectChat(chatId: string) {
+  const selectChat = useCallback(async (chatId: string) => {
     setActiveChatId(chatId);
     showPane("chat");
     setDraft(null);
@@ -759,15 +953,22 @@ export default function Workspace() {
     await loadMessages(chatId).catch(() =>
       setError("Couldn't load this chat — check your connection and tap it again.")
     );
-  }
+  }, [showPane, loadMessages]);
 
   async function deleteActiveChat() {
     if (!activeChat || !activePhone || deletingChat) return;
-    const confirmed = window.confirm(
-      `Permanently delete ${activeChat.name}'s chat data from this system?\n\n` +
-        "This removes messages, stored media, customer profile, chat state, and AI history. " +
-        "Orders, invoices, courier records, financial history, and both WhatsApp phones are preserved."
-    );
+    const confirmed = await confirm({
+      title: `Permanently delete ${activeChat.name}'s chat data from this system?`,
+      message: (
+        <>
+          <p>This removes messages, stored media, customer profile, chat state, and AI history.</p>
+          <p>Orders, invoices, courier records, financial history, and both WhatsApp phones are preserved.</p>
+        </>
+      ),
+      confirmLabel: "Delete chat data",
+      cancelLabel: "Keep it",
+      danger: true,
+    });
     if (!confirmed) return;
 
     const chatId = activeChat.id;
@@ -1211,25 +1412,30 @@ export default function Workspace() {
 
   // --- Filters + search ------------------------------------------------------
 
-  const staleCount = chats.filter((c) => isStaleState(states[chatIdToPhone(c.id)], now)).length;
+  const staleCount = useMemo(
+    () => chats.filter((c) => isStaleState(states[chatIdToPhone(c.id)], now)).length,
+    [chats, states, now]
+  );
 
-  const q = query.trim().toLowerCase();
-  const visibleChats = chats.filter((c) => {
-    const phone = chatIdToPhone(c.id);
-    const chatState = states[phone];
-    if (filter === "Unreplied" && c.unreadCount === 0) return false;
-    if (filter === "Follow-up" && !isStaleState(chatState, now)) return false;
-    if (filter === "Awaiting Address" && chatState?.state !== "AWAITING_ADDRESS") return false;
-    if (filter === "Shipped" && chatState?.state !== "SHIPPED") return false;
-    if (
-      q &&
-      !c.name.toLowerCase().includes(q) &&
-      !phone.includes(q) &&
-      !c.lastMessage.toLowerCase().includes(q)
-    )
-      return false;
-    return true;
-  });
+  const visibleChats = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return chats.filter((c) => {
+      const phone = chatIdToPhone(c.id);
+      const chatState = states[phone];
+      if (filter === "Unreplied" && c.unreadCount === 0) return false;
+      if (filter === "Follow-up" && !isStaleState(chatState, now)) return false;
+      if (filter === "Awaiting Address" && chatState?.state !== "AWAITING_ADDRESS") return false;
+      if (filter === "Shipped" && chatState?.state !== "SHIPPED") return false;
+      if (
+        q &&
+        !c.name.toLowerCase().includes(q) &&
+        !phone.includes(q) &&
+        !c.lastMessage.toLowerCase().includes(q)
+      )
+        return false;
+      return true;
+    });
+  }, [chats, states, filter, query, now]);
 
   // --- Keyboard triage: j/k walk the inbox, "/" jumps to search --------------
 
@@ -1326,6 +1532,7 @@ export default function Workspace() {
 
   return (
     <div className="h-full min-w-0 xl:grid xl:grid-cols-[290px_minmax(0,1fr)_350px] xl:divide-x-2 xl:divide-cardline xl:overflow-hidden">
+      {confirmDialog}
       <Confetti run={celebrate} />
       <XPBurst burst={xpBurst} />
 
@@ -1347,7 +1554,7 @@ export default function Workspace() {
                 className={
                   "min-h-10 shrink-0 rounded-full px-3 py-1 font-display text-sm font-bold transition xl:min-h-0 xl:text-xs " +
                   (filter === f
-                    ? "bg-frog text-white"
+                    ? "bg-frog text-on-bright"
                     : "bg-[#f2ede3] text-ink-soft hover:bg-pond hover:text-frog-dark")
                 }
               >
@@ -1374,82 +1581,34 @@ export default function Workspace() {
           </Link>
         )}
         {workerOffline && (
-          <div className="border-b-2 border-cardline bg-flame-tint p-3 font-display text-xs font-bold text-flame-dark">
-            📵 WhatsApp worker offline. Start it:
-            <code className="mt-1 block rounded-lg bg-white px-2 py-1 font-mono text-ink">
-              cd worker && npm start
-            </code>
-            (or <code>npm run mock</code> for fake chats)
+          <div role="status" className="border-b-2 border-cardline bg-flame-tint p-3 text-sm font-semibold text-ink">
+            <p className="font-display font-extrabold text-flame-dark">📵 WhatsApp is not connected</p>
+            <p className="mt-1">
+              New messages will not show here. Orders, booking and printing still work. It reconnects by itself.
+            </p>
+            <Button
+              tone="ghost"
+              onClick={() => void checkConnection()}
+              disabled={checkingConnection}
+              className="mt-2 min-h-11 !px-4 !py-0 text-sm"
+            >
+              {checkingConnection ? "Checking…" : "Check again"}
+            </Button>
+            {process.env.NODE_ENV === "development" && (
+              <p className="mt-2 text-xs text-ink-soft">
+                Developer: <code>cd worker && npm start</code>, or <code>npm run mock</code> for fake chats.
+              </p>
+            )}
           </div>
         )}
         <div className="min-h-0 flex-1 overflow-y-auto">
-          {visibleChats.map((chat) => {
-            const chatState = states[chatIdToPhone(chat.id)];
-            const state = chatState?.state ?? "NEW";
-            const badge = STATE_BADGES[state];
-            const stale = isStaleState(chatState, now);
-            return (
-              <button
-                key={chat.id}
-                onClick={() => selectChat(chat.id)}
-                className={
-                  "flex min-h-[4.75rem] w-full items-center gap-3 border-b border-cardline/60 px-3 py-3 text-left transition hover:bg-pond/40 xl:min-h-0 xl:gap-2.5 xl:py-2.5 " +
-                  (chat.id === activeChatId ? "bg-pond/70" : "")
-                }
-              >
-                <Avatar jid={chat.id} name={chat.name} size={42} />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span
-                      className={
-                        "truncate font-display text-base text-ink xl:text-sm " +
-                        (chat.unreadCount > 0 ? "font-extrabold" : "font-bold")
-                      }
-                    >
-                      {chat.name}
-                    </span>
-                    <span
-                      className={
-                        "shrink-0 font-display text-[10px] font-bold " +
-                        (chat.unreadCount > 0 ? "text-frog-dark" : "text-ink-soft")
-                      }
-                    >
-                      {fmtChatTime(chat.timestamp, now)}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 flex items-center justify-between gap-2">
-                    <p
-                      className={
-                        "truncate text-sm xl:text-xs " +
-                        (chat.unreadCount > 0
-                          ? "font-bold text-ink"
-                          : "font-semibold text-ink-soft")
-                      }
-                    >
-                      {chat.lastMessage}
-                    </p>
-                    <span className="flex shrink-0 items-center gap-1">
-                      {chat.unreadCount > 0 && (
-                        <span className="flex h-4.5 min-w-[18px] items-center justify-center rounded-full bg-frog px-1 font-display text-[10px] font-extrabold leading-none text-white">
-                          {chat.unreadCount}
-                        </span>
-                      )}
-                      <span
-                        className={`rounded-full px-1.5 py-0.5 font-display text-[9px] font-extrabold ${badge.className}`}
-                      >
-                        {badge.label}
-                      </span>
-                    </span>
-                  </div>
-                  {stale && chatState && (
-                    <p className="mt-0.5 font-display text-[10px] font-extrabold text-gold-dark">
-                      ⏰ stuck {hoursStuck(chatState, now)}h — send a nudge
-                    </p>
-                  )}
-                </div>
-              </button>
-            );
-          })}
+          <ChatList
+            chats={visibleChats}
+            states={states}
+            activeChatId={activeChatId}
+            now={now}
+            onSelect={selectChat}
+          />
           {visibleChats.length === 0 && (
             <div className="flex flex-col items-center gap-2 p-6 text-center">
               <Froggy mood="sleepy" size={64} />
@@ -1499,54 +1658,7 @@ export default function Workspace() {
             </div>
 
             <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto bg-cream/40 p-4">
-              {messages.map((m, i) => {
-                const prev = messages[i - 1];
-                const newDay = !prev || startOfDay(prev.timestamp) !== startOfDay(m.timestamp);
-                // Media placeholders ("[photo]") aren't captions — hide them
-                // under the rendered media; real captions show below the image.
-                const isPlaceholder = /^\[(photo|video|voice note|document|sticker|location)\]$/.test(
-                  m.body
-                );
-                return (
-                  <div key={m.id}>
-                    {newDay && (
-                      <div className="my-3 flex justify-center">
-                        <span className="rounded-full bg-white px-3 py-1 font-display text-[10px] font-extrabold uppercase tracking-wide text-ink-soft shadow-sm">
-                          {fmtDayLabel(m.timestamp, now)}
-                        </span>
-                      </div>
-                    )}
-                    <div className={m.fromMe ? "flex justify-end" : "flex justify-start"}>
-                      <div
-                        className={
-                        "max-w-[88%] rounded-2xl px-3 py-2 text-[15px] font-semibold shadow-sm sm:max-w-[82%] xl:max-w-[70%] xl:text-sm " +
-                          (m.fromMe
-                            ? "rounded-br-md bg-frog text-white"
-                            : "rounded-bl-md border-2 border-cardline bg-white text-ink")
-                        }
-                      >
-                        {m.media ? (
-                          <div className="space-y-1.5">
-                            <MediaBubble msg={m} />
-                            {!isPlaceholder && <p className="whitespace-pre-wrap">{m.body}</p>}
-                          </div>
-                        ) : (
-                          <p className="whitespace-pre-wrap">{m.body}</p>
-                        )}
-                        <div
-                          className={
-                            "mt-0.5 flex items-center justify-end gap-1 text-[10px] font-bold " +
-                            (m.fromMe ? "text-white/80" : "text-ink-soft")
-                          }
-                        >
-                          <span>{timeFmt.format(m.timestamp)}</span>
-                          {m.fromMe && <Ticks status={m.status} />}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
+              <MessageList messages={messages} now={now} />
               <div ref={bottomRef} />
             </div>
 
@@ -1749,7 +1861,7 @@ export default function Workspace() {
                 <p className="font-display text-xs font-extrabold text-ink">
                   {activeRisk.emoji} {activeRisk.label}
                 </p>
-                <p className="mt-0.5 font-display text-[11px] font-bold text-ink-soft">
+                <p className="mt-0.5 font-display text-xs font-bold text-ink-soft">
                   {activeRisk.hint}
                 </p>
               </div>
@@ -1879,7 +1991,7 @@ export default function Workspace() {
                                 : d
                             )
                           }
-                          className={`rounded-xl border-2 px-2 py-1.5 font-display text-[11px] font-extrabold transition ${
+                          className={`rounded-xl border-2 px-2 py-1.5 font-display text-xs font-extrabold transition ${
                             on
                               ? "border-frog bg-frog/15 text-ink"
                               : "border-cardline bg-cream/60 text-ink-soft hover:border-frog/50"
@@ -1890,7 +2002,7 @@ export default function Workspace() {
                       );
                     })}
                   </div>
-                  <p className="mt-1 text-[11px] font-semibold leading-snug text-ink-soft">
+                  <p className="mt-1 text-xs font-semibold leading-snug text-ink-soft">
                     {PAYMENT_METHOD_META[draft.payment_method].hint}
                   </p>
                 </div>
@@ -1933,7 +2045,7 @@ export default function Workspace() {
                 >
                   {dispatching ? "🚀 Dispatching…" : "🚀 DISPATCH — book & message"}
                 </Button>
-                <p className="text-[11px] font-semibold leading-snug text-ink-soft">
+                <p className="text-xs font-semibold leading-snug text-ink-soft">
                   Books the courier, saves the tracking ID, and marks this chat SHIPPED.
                   The Sinhala confirmation is drafted for you to review &amp; send.
                 </p>

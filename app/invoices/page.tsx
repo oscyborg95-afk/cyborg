@@ -13,12 +13,14 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyn
 import type { BusinessSettings, Order, ShippingManifest } from "@/lib/types";
 import { splitIntoStacks, unitCount, type InvoiceStack } from "@/lib/invoice-stacks";
 import { BANK_PAYMENT_META, bankPaymentOf } from "@/lib/payments";
+import { PICKED_INVOICES_KEY, parsePickedIds } from "@/lib/order-list";
 import { findDuplicates, type DuplicateCandidate, type DuplicateMatch } from "@/lib/risk";
 import { Barcode } from "../components/barcode";
 import { CancelOrderDialog } from "../components/cancel-order-dialog";
 import { Froggy } from "../components/froggy";
 import { Button, Card } from "../components/ui";
 
+const noSubscribe = () => () => {};
 const rs = (n: number) => `Rs. ${Math.round(n).toLocaleString("en-LK")}`;
 
 // Local midnight of a YYYY-MM-DD day as an ISO instant, so the server cuts the
@@ -91,7 +93,26 @@ function describeMatch(m: DuplicateMatch<RelatedOrder>, inBatch: boolean): strin
 // "history": every batch sent to the printer, grouped by when, so a lost or
 // spoiled batch can be reprinted — and one nobody confirmed can still be marked
 // printed.
-type DateFilterMode = "unprinted" | "single" | "range" | "all" | "history";
+// "picked": exactly the orders ticked on the Orders page (/invoices?picked=1).
+type DateFilterMode = "unprinted" | "single" | "range" | "all" | "history" | "picked";
+
+// The hand-over from the Orders page. Only read when the link asks for it, so
+// opening /invoices the normal way never picks up an old selection.
+function readPicked(): string | null {
+  try {
+    if (new URLSearchParams(window.location.search).get("picked") !== "1") return null;
+    return sessionStorage.getItem(PICKED_INVOICES_KEY);
+  } catch {
+    return null;
+  }
+}
+function parsePicked(raw: string | null): string[] | null {
+  try {
+    return raw ? parsePickedIds(JSON.parse(raw)) : null;
+  } catch {
+    return null;
+  }
+}
 
 const printedLabel = (iso: string) =>
   new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -123,7 +144,12 @@ export default function InvoicesPage() {
   // null while that option is closed.
   const [stopAt, setStopAt] = useState<string | null>(null);
   const [settings, setSettings] = useState<BusinessSettings | null>(null);
-  const [filterMode, setFilterMode] = useState<DateFilterMode>("unprinted");
+  const pickedRaw = useSyncExternalStore(noSubscribe, readPicked, () => null);
+  const pickedIds = useMemo(() => parsePicked(pickedRaw), [pickedRaw]);
+  // Until a tab is chosen: the hand-picked orders if there are any, else the
+  // ones not printed yet.
+  const [chosenMode, setFilterMode] = useState<DateFilterMode | null>(null);
+  const filterMode: DateFilterMode = chosenMode ?? (pickedIds ? "picked" : "unprinted");
   const [date, setDate] = useState(today);
   const [rangeFrom, setRangeFrom] = useState(today);
   const [rangeTo, setRangeTo] = useState(today);
@@ -156,6 +182,7 @@ export default function InvoicesPage() {
     if (filterMode === "unprinted") return "unprinted=1";
     if (filterMode === "history") return "printed=1";
     if (filterMode === "all") return "";
+    if (filterMode === "picked") return "picked";
     if (filterMode === "single") {
       if (!date) return null;
       return `from=${encodeURIComponent(localMidnight(date))}&to=${encodeURIComponent(localMidnight(date, 1))}`;
@@ -170,7 +197,15 @@ export default function InvoicesPage() {
     // Debounced so scrubbing through dates in the picker is one read, not ten.
     const timer = window.setTimeout(async () => {
       try {
-        const res = await fetch(`/api/invoices${batchQuery ? `?${batchQuery}` : ""}`, { signal: ctrl.signal });
+        const res =
+          batchQuery === "picked"
+            ? await fetch("/api/invoices", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ ids: pickedIds }),
+                signal: ctrl.signal,
+              })
+            : await fetch(`/api/invoices${batchQuery ? `?${batchQuery}` : ""}`, { signal: ctrl.signal });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Invoices could not be loaded");
         setOrders(data.orders);
@@ -179,9 +214,13 @@ export default function InvoicesPage() {
         // Already-printed invoices start unticked, so a date batch defaults to
         // only what still needs printing; tick one to reprint it. So do ones
         // sent to the printer but never confirmed, or a forgotten "Yes" would
-        // print them twice. In print history that is everything.
+        // print them twice. In print history that is everything. Orders picked by
+        // hand all start ticked: choosing them was the decision, and the list
+        // marks the ones already printed.
         setExcluded(
-          new Set((data.orders as Order[]).filter((o) => o.invoice_printed_at || o.invoice_sent_at).map((o) => o.id))
+          batchQuery === "picked"
+            ? new Set()
+            : new Set((data.orders as Order[]).filter((o) => o.invoice_printed_at || o.invoice_sent_at).map((o) => o.id))
         );
         setLoadError(null);
       } catch (err) {
@@ -195,7 +234,7 @@ export default function InvoicesPage() {
       ctrl.abort();
       window.clearTimeout(timer);
     };
-  }, [batchQuery]);
+  }, [batchQuery, pickedIds]);
 
   useEffect(() => {
     if (!previewOpen) return;
@@ -259,6 +298,7 @@ export default function InvoicesPage() {
   );
   const printedInBatch = eligible.filter((o) => o.invoice_printed_at).length;
   const unconfirmedInBatch = eligible.filter(isUnconfirmed).length;
+  const pickedAgain = eligible.filter((o) => o.invoice_printed_at || o.invoice_sent_at);
   const cancelledInBatch = batchQuery === null ? 0 : orders.filter((o) => o.order_status === "cancelled").length;
 
   // Possible duplicates: same customer phone, another live order within 72h —
@@ -515,7 +555,7 @@ export default function InvoicesPage() {
   const printFileName = useMemo(() => {
     const brand = settings?.business_name?.trim() || "Invoices";
     const span =
-      filterMode === "unprinted"
+      filterMode === "unprinted" || filterMode === "picked"
         ? today
         : filterMode === "history"
         ? `reprint ${today}`
@@ -591,6 +631,7 @@ export default function InvoicesPage() {
             </legend>
             <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
               {([
+                ...(pickedIds ? ([["picked", `Picked orders (${pickedIds.length})`]] as const) : []),
                 ["unprinted", "Not printed yet"],
                 ["single", "Single day"],
                 ["range", "Date range"],
@@ -688,7 +729,7 @@ export default function InvoicesPage() {
                     className="sr-only"
                   />
                   <span className="font-display text-sm font-extrabold">{LAYOUTS[key].label}</span>
-                  <span className="text-[11px] font-semibold opacity-80">{LAYOUTS[key].hint}</span>
+                  <span className="text-xs font-semibold opacity-80">{LAYOUTS[key].hint}</span>
                 </label>
               ))}
             </div>
@@ -743,6 +784,8 @@ export default function InvoicesPage() {
                 ? "Nothing printed yet"
                 : filterMode === "all"
                 ? "No shipped orders yet"
+                : filterMode === "picked"
+                ? "None of the picked orders can be printed"
                 : filterMode === "range"
                   ? rangeIsValid
                     ? "No shipped orders in this date range"
@@ -762,6 +805,31 @@ export default function InvoicesPage() {
         {(loadError || markError) && (
           <Card className="!border-flame bg-flame-tint p-4">
             <p role="alert" className="font-display text-sm font-bold text-flame-dark">⚠️ {loadError || markError}</p>
+          </Card>
+        )}
+
+        {filterMode === "picked" && loaded && !loadError && (
+          <Card className={`p-4 ${pickedAgain.length > 0 ? "!border-flame bg-flame-tint" : ""}`}>
+            <p className="font-display text-base font-extrabold text-ink">
+              🏷️ {eligible.length} order{eligible.length === 1 ? "" : "s"} picked on the Orders page
+              {pickedIds && pickedIds.length > eligible.length &&
+                ` · ${pickedIds.length - eligible.length} left out (cancelled, archived or no waybill)`}
+            </p>
+            {pickedAgain.length > 0 && (
+              <>
+                <p className="mt-1 text-sm font-semibold text-ink">
+                  {pickedAgain.length} of them already went to the printer. They are marked below and ticked, so they
+                  would print again.
+                </p>
+                <Button
+                  tone="ghost"
+                  className="mt-3 !px-3 !py-2 !text-sm"
+                  onClick={() => setExcluded((prev) => new Set([...prev, ...pickedAgain.map((o) => o.id)]))}
+                >
+                  Untick those {pickedAgain.length}
+                </Button>
+              </>
+            )}
           </Card>
         )}
 
@@ -947,7 +1015,7 @@ export default function InvoicesPage() {
                         {o.customer_name}
                         {o.order_no && <span className="ml-1 font-mono text-xs text-ink-soft">{o.order_no}</span>}
                         {units && (
-                          <span className="ml-2 inline-block rounded-full bg-sky px-2 py-0.5 align-middle font-display text-xs font-extrabold text-white">
+                          <span className="ml-2 inline-block rounded-full bg-sky px-2 py-0.5 align-middle font-display text-xs font-extrabold text-on-bright">
                             📦 {units} units
                           </span>
                         )}
@@ -1149,7 +1217,6 @@ export default function InvoicesPage() {
 // Chrome's --kiosk-printing flag skips the print dialog and sends straight to
 // the default printer. It goes on a separate shortcut with its own profile
 // (--user-data-dir), so the operator's everyday Chrome keeps its dialog.
-const noSubscribe = () => () => {};
 function OneClickPrintGuide({ paper }: { paper: string }) {
   const origin = useSyncExternalStore(noSubscribe, () => window.location.origin, () => "");
   const [copied, setCopied] = useState(false);

@@ -124,7 +124,7 @@ export default function CustomersPage() {
           type="button"
           onClick={exportCsv}
           disabled={loading || filtered.length === 0}
-          className="min-h-11 w-full rounded-xl border-2 border-grape bg-grape-tint px-4 py-2 font-display text-sm font-extrabold text-grape-dark transition hover:bg-grape hover:text-white focus:outline-none focus:ring-2 focus:ring-grape disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+          className="min-h-11 w-full rounded-xl border-2 border-grape bg-grape-tint px-4 py-2 font-display text-sm font-extrabold text-grape-dark transition hover:bg-grape hover:text-on-bright focus:outline-none focus:ring-2 focus:ring-grape disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
         >
           ↓ Export {filtered.length} to CSV
         </button>
@@ -139,7 +139,7 @@ export default function CustomersPage() {
         ].map(([value, label, color]) => (
           <Card key={label} className="p-3 sm:p-4">
             <div className={`font-display text-xl font-extrabold sm:text-2xl ${color}`}>{value}</div>
-            <div className="mt-1 font-display text-[10px] font-bold uppercase tracking-wide text-ink-soft sm:text-xs">{label}</div>
+            <div className="mt-1 font-display text-xs font-bold uppercase tracking-wide text-ink-soft">{label}</div>
           </Card>
         ))}
       </section>
@@ -220,30 +220,30 @@ export default function CustomersPage() {
                     <div className="min-w-0">
                       <h2 className="truncate font-display text-base font-extrabold text-ink">{customer.display_name}</h2>
                       <p className="truncate text-xs font-bold text-ink-soft">{customer.primary_phone} · {languageName[customer.preferred_language]}</p>
-                      <span className={`mt-1 inline-block rounded-lg px-2 py-1 font-display text-[10px] font-extrabold uppercase ${segmentColor}`}>{customerSegment}</span>
+                      <span className={`mt-1 inline-block rounded-lg px-2 py-1 font-display text-xs font-extrabold uppercase ${segmentColor}`}>{customerSegment}</span>
                     </div>
                   </div>
                   <div className="grid grid-cols-2 gap-2 text-left sm:grid-cols-3">
                     <div className="col-span-2 sm:col-span-1">
                       <p className="font-display text-sm font-extrabold text-frog-dark">{money(customer.lifetime_revenue)}</p>
-                      <p className="text-[10px] font-bold uppercase text-ink-soft">Delivered</p>
+                      <p className="text-xs font-bold uppercase text-ink-soft">Delivered</p>
                     </div>
                     <div>
                       <p className="font-display text-sm font-extrabold text-ink">{customer.total_orders} orders</p>
-                      <p className="text-[10px] font-bold uppercase text-ink-soft">{customer.returned_orders} returned</p>
+                      <p className="text-xs font-bold uppercase text-ink-soft">{customer.returned_orders} returned</p>
                     </div>
                     <div>
                       <p className="font-display text-sm font-extrabold text-ink">{customer.last_order_at ? timeAgo(customer.last_order_at) : "Never"}</p>
-                      <p className="text-[10px] font-bold uppercase text-ink-soft">Last purchase</p>
+                      <p className="text-xs font-bold uppercase text-ink-soft">Last purchase</p>
                     </div>
                     {customer.tags.length > 0 && (
                       <div className="col-span-2 flex gap-1 overflow-x-auto pt-1 sm:col-span-3 sm:flex-wrap">
-                        {customer.tags.slice(0, 4).map((tag) => <span key={tag} className="rounded-md bg-surface-soft px-2 py-1 text-[10px] font-extrabold text-ink-soft">#{tag}</span>)}
+                        {customer.tags.slice(0, 4).map((tag) => <span key={tag} className="rounded-md bg-surface-soft px-2 py-1 text-xs font-extrabold text-ink-soft">#{tag}</span>)}
                       </div>
                     )}
                   </div>
                   <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-col">
-                    <Link href={`/customers/${encodeURIComponent(customer.phone_key)}`} className="flex min-h-11 items-center justify-center rounded-xl border-2 border-grape bg-grape px-3 py-2 text-center font-display text-sm font-extrabold text-white focus:outline-none focus:ring-2 focus:ring-grape">View profile</Link>
+                    <Link href={`/customers/${encodeURIComponent(customer.phone_key)}`} className="flex min-h-11 items-center justify-center rounded-xl border-2 border-grape bg-grape px-3 py-2 text-center font-display text-sm font-extrabold text-on-bright focus:outline-none focus:ring-2 focus:ring-grape">View profile</Link>
                     {customer.chat_id && (
                       <details className="sm:hidden">
                         <summary className="flex min-h-11 cursor-pointer list-none items-center justify-center rounded-xl border-2 border-cardline bg-surface px-3 py-2 text-center font-display text-sm font-extrabold text-ink focus:outline-none focus:ring-2 focus:ring-grape">More actions · ▾</summary>

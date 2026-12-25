@@ -205,19 +205,19 @@ function ItemBody({
   return (
     <>
       <div className="flex items-baseline gap-1.5">
-        <span className={`text-[10px] ${style.text}`} aria-hidden="true">
+        <span className={`text-xs ${style.text}`} aria-hidden="true">
           {style.icon}
         </span>
         <span className="min-w-0 flex-1 truncate font-display text-xs font-extrabold text-ink">
           {item.customer?.display_name || item.title}
         </span>
-        <span className="shrink-0 text-[10px] font-bold text-ink-soft">
+        <span className="shrink-0 text-xs font-bold text-ink-soft">
           {timeAgo(item.due_at ?? item.created_at)}
         </span>
       </div>
-      <p className="mt-0.5 line-clamp-2 text-[11px] font-semibold text-ink-soft">{copyFor(item)}</p>
+      <p className="mt-0.5 line-clamp-2 text-xs font-semibold text-ink-soft">{copyFor(item)}</p>
       {Number.isFinite(cod) && cod > 0 && (
-        <span className="text-[10px] font-extrabold text-gold-dark">{money(cod)} COD</span>
+        <span className="text-xs font-extrabold text-gold-dark">{money(cod)} COD</span>
       )}
     </>
   );

@@ -93,7 +93,7 @@ export function NavTabs() {
 
   return (
     <>
-      <nav aria-label="Main navigation" className="hidden items-center gap-1.5 lg:flex">
+      <nav aria-label="Main navigation" className="hidden shrink-0 items-center gap-1.5 lg:flex">
         {PRIMARY_TABS.map((item) => {
           const active = isActive(pathname, item.href);
           return (
@@ -151,7 +151,7 @@ export function NavTabs() {
               key={item.href}
               href={item.href}
               aria-current={active ? "page" : undefined}
-              className={`mobile-dock-item relative flex min-h-14 flex-col items-center justify-center gap-0.5 rounded-2xl font-display text-[11px] font-extrabold transition focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-frog ${active ? "text-frog-dark" : "text-ink-soft"}`}
+              className={`mobile-dock-item relative flex min-h-14 flex-col items-center justify-center gap-0.5 rounded-2xl font-display text-xs font-extrabold transition focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-frog ${active ? "text-frog-dark" : "text-ink-soft"}`}
             >
               {active && <span className="absolute top-0 h-1 w-8 rounded-full bg-frog" />}
               <span className="text-xl leading-none" aria-hidden="true">{item.emoji}</span>
@@ -164,7 +164,7 @@ export function NavTabs() {
           onClick={() => setMoreOpen(true)}
           aria-expanded={moreOpen}
           aria-haspopup="dialog"
-          className={`mobile-dock-item relative flex min-h-14 flex-col items-center justify-center gap-0.5 rounded-2xl font-display text-[11px] font-extrabold transition focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-frog ${isToolActive ? "text-frog-dark" : "text-ink-soft"}`}
+          className={`mobile-dock-item relative flex min-h-14 flex-col items-center justify-center gap-0.5 rounded-2xl font-display text-xs font-extrabold transition focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-frog ${isToolActive ? "text-frog-dark" : "text-ink-soft"}`}
         >
           {isToolActive && <span className="absolute top-0 h-1 w-8 rounded-full bg-frog" />}
           <span className="text-xl leading-none" aria-hidden="true">•••</span>

@@ -161,7 +161,7 @@ export function WhatsAppAccountControl() {
             className={
               "h-2.5 w-2.5 shrink-0 rounded-full border-2 border-surface shadow-[0_0_0_1px_var(--color-cardline)] " +
               (connected
-                ? "bg-frog shadow-[0_0_0_1px_var(--color-frog-dark),0_0_8px_rgba(88,204,2,0.55)]"
+                ? "bg-frog shadow-[0_0_0_1px_var(--color-frog-edge),0_0_8px_rgba(88,204,2,0.55)]"
                 : connection === "checking"
                   ? "animate-pulse bg-gold"
                   : "bg-ink-soft")
@@ -187,8 +187,8 @@ export function WhatsAppAccountControl() {
           title={connected ? "Switch WhatsApp account" : stateLabel}
           className="border-l-2 border-cardline px-2.5 font-display text-xs font-extrabold text-frog-dark transition hover:bg-pond focus-visible:outline-2 focus-visible:outline-offset-[-3px] focus-visible:outline-frog disabled:cursor-not-allowed disabled:text-ink-soft disabled:opacity-70"
         >
-          <span className="hidden xl:inline">Switch account</span>
-          <span className="text-base leading-none xl:hidden" aria-hidden="true">
+          <span className="hidden whitespace-nowrap min-[1400px]:inline">Switch account</span>
+          <span className="text-base leading-none min-[1400px]:hidden" aria-hidden="true">
             ↪
           </span>
         </button>

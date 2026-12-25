@@ -62,7 +62,7 @@ export function CustomerStats({ orders }: { orders: Order[] }) {
         {tiles.map(([value, label, color]) => (
           <div key={label} className="rounded-xl bg-cream/70 p-2.5 text-center">
             <div className={`font-display text-xl font-extrabold ${color}`}>{value}</div>
-            <div className="font-display text-[10px] font-extrabold uppercase tracking-wide text-ink-soft">{label}</div>
+            <div className="font-display text-xs font-extrabold uppercase tracking-wide text-ink-soft">{label}</div>
           </div>
         ))}
       </div>
@@ -107,7 +107,7 @@ export function OrderHistoryList({ orders, currentId }: { orders: HistoryOrder[]
                     {orderValue(order).toLocaleString("en-LK")}
                   </p>
                 </div>
-                <span className={`shrink-0 rounded-lg px-2 py-1 font-display text-[10px] font-extrabold uppercase ${STATUS_PILL[order.order_status] ?? STATUS_PILL.cancelled}`}>
+                <span className={`shrink-0 rounded-lg px-2 py-1 font-display text-xs font-extrabold uppercase ${STATUS_PILL[order.order_status] ?? STATUS_PILL.cancelled}`}>
                   {STATUS_WORD[order.order_status] ?? order.order_status}
                 </span>
               </div>
@@ -116,7 +116,7 @@ export function OrderHistoryList({ orders, currentId }: { orders: HistoryOrder[]
                   {order.tracking_id && <span className="font-mono text-ink">{order.tracking_id}</span>}
                   {order.courier_branch && (
                     <span
-                      className="branch-chip inline-flex items-center gap-1 rounded-full border-2 px-2 py-0.5 font-display text-[11px] font-extrabold"
+                      className="branch-chip inline-flex items-center gap-1 rounded-full border-2 px-2 py-0.5 font-display text-xs font-extrabold"
                       style={{ "--branch-hue": branchHue(order.courier_branch) } as CSSProperties}
                     >
                       <span aria-hidden className="branch-chip-dot h-1.5 w-1.5 rounded-full" />

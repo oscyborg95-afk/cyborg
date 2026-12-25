@@ -1,227 +1,132 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { DISTRICTS, shippingFeeFor } from "@/lib/districts";
-import { makeTemplates } from "@/lib/templates";
-import { itemsSubtotal } from "@/lib/items";
+import { useRouter } from "next/navigation";
+import { branchDisplayName } from "@/lib/courier-branches";
 import {
-  PAYMENT_METHODS,
-  BANK_PAYMENT_META,
-  PAYMENT_METHOD_META,
-  bankPaymentOf,
-  isPrepaid,
-  owesRefund,
-  orderValue,
-  paymentMethodOf,
-  type PaymentMethod,
-} from "@/lib/payments";
+  PICKED_INVOICES_KEY,
+  matchesOrderSearch,
+  pendingUnconfirmed,
+  planBulkBooking,
+  planPrint,
+  pruneSelection,
+  readUnconfirmed,
+  type BookingRunResult,
+  type BulkBookingPlan,
+} from "@/lib/order-list";
+import { isPrepaid } from "@/lib/payments";
 import { phoneToChatId } from "@/lib/phone";
-import {
-  customerRisk,
-  findDuplicates,
-  duplicateOrderIds,
-  recentOrdersForPhone,
-} from "@/lib/risk";
+import { duplicateOrderIds, findDuplicates } from "@/lib/risk";
+import { makeTemplates } from "@/lib/templates";
 import type {
   AlertKind,
-  CustomerAlert,
   DeliveryAttempt,
   MessageTemplates,
   Order,
-  OrderItem,
   OrderStatus,
   Product,
   SalesAccount,
   ShippingManifest,
   TrackingEvent,
 } from "@/lib/types";
-import { Froggy } from "../components/froggy";
-import { BranchChip } from "../components/branch-chip";
-import { branchDisplayName, branchHue } from "@/lib/courier-branches";
-import { Button, Card } from "../components/ui";
-import { CityPicker } from "../components/city-picker";
-import { ItemsEditor } from "../components/items-editor";
-import { openDeliveryCalls } from "../components/delivery-desk";
-import { openGlobalSearch } from "../components/global-search";
+import { ActionMenu, type ActionItem } from "../components/action-menu";
 import { CancelOrderDialog } from "../components/cancel-order-dialog";
+import { useConfirm } from "../components/confirm-dialog";
+import { openDeliveryCalls } from "../components/delivery-desk";
+import { Froggy } from "../components/froggy";
+import { openGlobalSearch } from "../components/global-search";
+import { ManualOrderForm } from "../components/manual-order-form";
+import { Button } from "../components/ui";
+import { useIsDesktop } from "../components/use-is-desktop";
+import { BookingWarning, BulkBookDialog, requestBooking, type BookingAnswer } from "./booking";
+import { ChoiceDialog } from "./choice-dialog";
+import {
+  FiltersPanel,
+  NO_FILTERS,
+  StatusTabs,
+  activeFilters,
+  isDateInRange,
+  type ListFilters,
+  type StatusFilter,
+} from "./filters";
+import { ALERT_LABELS, STATUS_LABEL, amountInWords, codParts, orderRef, rs, sumCod, type OrderRow } from "./order-format";
+import { OrderCards, OrderTable, SelectAll, type OrderActions } from "./order-list";
+import { SelectionBar } from "./selection-bar";
+import { TimelineDialog } from "./timeline";
 
-// Manual fallback flow: paste → parse → verify → save → book → copy.
-// The realtime workspace at / replaces this for day-to-day work, but this page
-// still handles orders that arrive outside WhatsApp and status bookkeeping.
-
-interface ReviewForm {
-  sales_account_id: string;
-  customer_name: string;
-  phone_number: string;
-  phone_2: string;
-  parsed_address: string;
-  city: string;
-  city_id: number | null; // exact courier city id from the picker; null → resolve by name
-  district: string;
-  items: OrderItem[]; // multi-product cart — subtotal feeds the COD total
-  shipping_fee: string;
-  discount: string;
-  payment_method: PaymentMethod;
-  replaces_order_id: string; // only meaningful for a replacement
-}
-
-const STATUS_STYLE: Record<OrderStatus, string> = {
-  pending: "bg-[#f2ede3] text-ink-soft",
-  booked: "bg-sky-tint text-sky-dark",
-  delivered: "bg-pond text-frog-dark",
-  returned: "bg-flame-tint text-flame-dark",
-  cancelled: "bg-[#ece8e1] text-ink-soft line-through",
-};
-
-// Customer tracking alerts — friendly label per kind, and which order status
-// each one is naturally sent at (used to decide which send buttons to surface).
-const ALERT_LABELS: Record<AlertKind, string> = {
-  out_for_delivery: "🛵 Out for delivery",
-  delivered: "💚 Delivered thank-you",
-  returned: "↩️ Redeliver offer",
-};
-const ALERT_FOR_STATUS: Record<AlertKind, OrderStatus> = {
-  out_for_delivery: "booked",
-  delivered: "delivered",
-  returned: "returned",
-};
-
-const inputCls =
-  "mt-1 min-h-11 w-full rounded-xl border-2 border-cardline bg-cream/60 px-3 py-2 font-display text-base font-bold text-ink outline-none focus:border-frog sm:min-h-0 sm:text-sm";
-
-function confirmationBlock(
-  order: Order,
-  manifest?: ShippingManifest,
-  overrides: MessageTemplates = {},
-  businessName = "Your Store"
-): string {
-  return makeTemplates(overrides, businessName).shippedConfirmation(
-    order.total_cod,
-    manifest?.tracking_id,
-    isPrepaid(order)
-  );
-}
-
-// Visual style for each timeline outcome.
-const OUTCOME_STYLE: Record<string, { dot: string; label: string; emoji: string }> = {
-  booked: { dot: "bg-sky", label: "Booked", emoji: "📦" },
-  in_transit: { dot: "bg-gold", label: "In transit", emoji: "🚚" },
-  delivered: { dot: "bg-frog", label: "Delivered", emoji: "✅" },
-  returned: { dot: "bg-flame", label: "Returned", emoji: "↩️" },
-  cancelled: { dot: "bg-ink-soft", label: "Cancelled by courier", emoji: "⛔" },
-};
-
-function fmtDateTime(iso: string): string {
-  return new Date(iso).toLocaleString("en-GB", {
-    day: "2-digit",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
+// Every order at a glance, and the work on it: book, print, deal with returns.
+// The realtime workspace at / creates most orders; "Add order" here covers the
+// ones that arrive outside WhatsApp.
 
 // Orders per history page. Open orders always load on top of this.
 const PAGE_SIZE = 100;
 
-type DatePreset = "all" | "today" | "yesterday" | "7days" | "month" | "custom";
-type StatusFilter = "all" | "pending" | "booked" | "delivered" | "returned" | "cancelled" | "unremitted";
+const errorText = (err: unknown, fallback: string) => (err instanceof Error && err.message ? err.message : fallback);
 
-function isSameDay(d1: Date, d2: Date): boolean {
-  return (
-    d1.getFullYear() === d2.getFullYear() &&
-    d1.getMonth() === d2.getMonth() &&
-    d1.getDate() === d2.getDate()
-  );
+async function sendJson(url: string, method: string, body?: unknown) {
+  const res = await fetch(url, {
+    method,
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `The request failed (${res.status}).`);
+  return data;
 }
 
-function isDateInRange(createdAtIso: string, preset: DatePreset, customStart: string, customEnd: string): boolean {
-  if (preset === "all") return true;
-  const date = new Date(createdAtIso);
-  const now = new Date();
-  
-  if (preset === "today") {
-    return isSameDay(date, now);
-  }
-  
-  if (preset === "yesterday") {
-    const yesterday = new Date(now);
-    yesterday.setDate(now.getDate() - 1);
-    return isSameDay(date, yesterday);
-  }
-  
-  if (preset === "7days") {
-    const sevenDaysAgo = new Date(now);
-    sevenDaysAgo.setDate(now.getDate() - 7);
-    sevenDaysAgo.setHours(0, 0, 0, 0);
-    return date >= sevenDaysAgo;
-  }
-  
-  if (preset === "month") {
-    return date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth();
-  }
-  
-  if (preset === "custom") {
-    let valid = true;
-    if (customStart) {
-      const start = new Date(customStart);
-      start.setHours(0, 0, 0, 0);
-      if (date < start) valid = false;
-    }
-    if (customEnd) {
-      const end = new Date(customEnd);
-      end.setHours(23, 59, 59, 999);
-      if (date > end) valid = false;
-    }
-    return valid;
-  }
-  
-  return true;
-}
+type OpenDialog = { kind: "timeline" | "status" | "seller" | "cancel"; orderId: string };
 
 export default function OrdersPage() {
-  const [rawText, setRawText] = useState("");
-  const [parsing, setParsing] = useState(false);
-  const [form, setForm] = useState<ReviewForm | null>(null);
-  const [saving, setSaving] = useState(false);
+  const router = useRouter();
+  const isDesktop = useIsDesktop();
+  const { confirm, confirmDialog } = useConfirm();
+
   const [orders, setOrders] = useState<Order[]>([]);
   const [manifests, setManifests] = useState<ShippingManifest[]>([]);
   // Newest checkpoint per order; full timelines load when an order is opened.
   const [latestEvents, setLatestEvents] = useState<TrackingEvent[]>([]);
   const [alertedIds, setAlertedIds] = useState<Set<string>>(new Set());
-  const [openTimelines, setOpenTimelines] = useState<Set<string>>(new Set());
-  // Bumped on every refresh so any open timeline re-reads its history.
+  // Bumped on every refresh so an open timeline re-reads its history.
   const [timelineVersion, setTimelineVersion] = useState(0);
   // History is paged: the newest `pageLimit` orders plus every open order.
   const pageLimitRef = useRef(PAGE_SIZE);
   const [totalOrders, setTotalOrders] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [alertBusy, setAlertBusy] = useState<string | null>(null); // `${orderId}:${kind}`
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [showManual, setShowManual] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [usingSupabase, setUsingSupabase] = useState(true);
-  const [bookingId, setBookingId] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [salesAccounts, setSalesAccounts] = useState<SalesAccount[]>([]);
-  const [salesAccountFilter, setSalesAccountFilter] = useState("all");
-  const [branchFilter, setBranchFilter] = useState("all");
-  const [syncing, setSyncing] = useState(false);
-  const [syncNote, setSyncNote] = useState<string | null>(null);
+  const [deliveryAttempts, setDeliveryAttempts] = useState<DeliveryAttempt[]>([]);
   const [msgTemplates, setMsgTemplates] = useState<MessageTemplates>({});
   const [businessName, setBusinessName] = useState("Your Store");
+
   const [search, setSearch] = useState("");
-  const [datePreset, setDatePreset] = useState<DatePreset>("all");
-  const [customStart, setCustomStart] = useState("");
-  const [customEnd, setCustomEnd] = useState("");
+  const query = useDeferredValue(search);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  const [redeliverSentId, setRedeliverSentId] = useState<string | null>(null);
-  const [rebookingId, setRebookingId] = useState<string | null>(null);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [cancelTarget, setCancelTarget] = useState<Order | null>(null);
-  const [deliveryAttempts, setDeliveryAttempts] = useState<DeliveryAttempt[]>([]);
-  const [sellerSavingId, setSellerSavingId] = useState<string | null>(null);
+  const [filters, setFilters] = useState<ListFilters>(NO_FILTERS);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+
+  const [showManual, setShowManual] = useState(false);
+  const [dialog, setDialog] = useState<OpenDialog | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [lastSync, setLastSync] = useState<string | null>(null);
+  const [alertBusy, setAlertBusy] = useState<string | null>(null); // `${orderId}:${kind}`
+  const [busy, setBusy] = useState<ReadonlyMap<string, string>>(new Map());
+
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bookingPlan, setBookingPlan] = useState<BulkBookingPlan | null>(null);
+  // One booking request at a time across the page. The ref blocks a second tap
+  // before React has re-rendered the buttons as disabled.
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const bookingRef = useRef(false);
+  const [bookingLocked, setBookingLocked] = useState(false);
+  // Bookings sent but never confirmed, remembered across reloads: the courier
+  // may already have them.
+  const [failedBookings, setFailedBookings] = useState<ReadonlySet<string>>(new Set());
 
   const refresh = useCallback(async () => {
     try {
@@ -235,13 +140,16 @@ export default function OrdersPage() {
       if (ordersRes.ok) {
         setOrders(data.orders);
         setManifests(data.manifests);
+        setFailedBookings((prev) => pendingUnconfirmed([...prev, ...readUnconfirmed(localStorage)], data.orders));
         setLatestEvents(data.latestEvents ?? []);
         setAlertedIds(new Set<string>(data.alertedOrderIds ?? []));
         setTotalOrders(data.total ?? data.orders.length);
         setTimelineVersion((v) => v + 1);
         setDeliveryAttempts(data.deliveryAttempts ?? []);
         setUsingSupabase(data.usingSupabase);
+        setLoadFailed(false);
       } else {
+        setLoadFailed(true);
         setError(data.error || "Could not load orders");
       }
       const productsData = await productsRes.json();
@@ -254,33 +162,42 @@ export default function OrdersPage() {
         setBusinessName(settingsData.settings?.business_name || "Your Store");
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not load orders");
+      setLoadFailed(true);
+      setError(errorText(err, "Could not load orders"));
+    } finally {
+      setLoaded(true);
     }
   }, []);
 
-  const syncTracking = useCallback(async () => {
-    setSyncing(true);
-    try {
-      const res = await fetch("/api/track/sync", { method: "POST" });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-      setSyncNote(
-        data.checked === 0
-          ? "Nothing riding with the courier right now."
-          : `✅ ${data.delivered} delivered · ↩️ ${data.returned} returned · ` +
+  // `quiet` is the automatic check on opening the page: it only speaks up when
+  // something moved or went wrong.
+  const syncTracking = useCallback(
+    async (quiet: boolean) => {
+      setSyncing(true);
+      try {
+        const data = await sendJson("/api/track/sync", "POST");
+        const summary =
+          data.checked === 0
+            ? "Nothing riding with the courier right now."
+            : `✅ ${data.delivered} delivered · ↩️ ${data.returned} returned · ` +
               (data.cancelled ? `⛔ ${data.cancelled} cancelled by courier · ` : "") +
               `🚚 ${data.inTransit} still moving` +
-              (data.failures.length ? ` · ⚠️ ${data.failures.length} failed` : "")
-      );
-      await refresh();
-    } catch (err) {
-      setSyncNote(`⚠️ Sync failed: ${err instanceof Error ? err.message : "unknown error"}`);
-    } finally {
-      setSyncing(false);
-    }
-  }, [refresh]);
+              (data.failures.length ? ` · ⚠️ ${data.failures.length} failed` : "");
+        setLastSync(summary);
+        if (!quiet || data.delivered || data.returned || data.cancelled || data.failures.length) setNotice(summary);
+        await refresh();
+      } catch (err) {
+        const message = `Sync failed: ${errorText(err, "unknown error")}`;
+        setLastSync(message);
+        setNotice(`⚠️ ${message}`);
+      } finally {
+        setSyncing(false);
+      }
+    },
+    [refresh]
+  );
 
-  const loadOlderOrders = useCallback(async () => {
+  const loadOlderOrders = async () => {
     setLoadingMore(true);
     pageLimitRef.current += PAGE_SIZE;
     try {
@@ -288,1623 +205,717 @@ export default function OrdersPage() {
     } finally {
       setLoadingMore(false);
     }
-  }, [refresh]);
-
-  const latestByOrder = useMemo(
-    () => new Map(latestEvents.map((e) => [e.order_id, e])),
-    [latestEvents]
-  );
-
-  const setTimelineOpen = (key: string, open: boolean) =>
-    setOpenTimelines((prev) => {
-      if (prev.has(key) === open) return prev;
-      const next = new Set(prev);
-      if (open) next.add(key);
-      else next.delete(key);
-      return next;
-    });
+  };
 
   useEffect(() => {
     // Load, then pull the latest courier statuses once per visit.
-    refresh().then(syncTracking);
+    refresh().then(() => syncTracking(true));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function handleParse() {
-    setParsing(true);
+  // Good news fades by itself; errors stay until they are closed.
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  // --- What the list shows ---------------------------------------------------
+
+  const manifestByOrder = useMemo(() => new Map(manifests.map((m) => [m.order_id, m])), [manifests]);
+  const orderById = useMemo(() => new Map(orders.map((o) => [o.id, o])), [orders]);
+
+  const rows = useMemo<OrderRow[]>(() => {
+    const latestByOrder = new Map(latestEvents.map((e) => [e.order_id, e]));
+    const sellerById = new Map(salesAccounts.map((account) => [account.id, account.name]));
+    // Orders that share a customer + a 72h window with another live order.
+    const duplicates = duplicateOrderIds(orders);
+    return orders.map((order) => {
+      const manifest = manifestByOrder.get(order.id);
+      const latest = latestByOrder.get(order.id);
+      return {
+        order,
+        manifest,
+        latest,
+        branch: manifest?.courier_branch ? branchDisplayName(manifest.courier_branch) : "",
+        // Also when only alerts exist, so alert history is never stranded.
+        trackable: Boolean(manifest || latest || alertedIds.has(order.id)),
+        duplicate: duplicates.has(order.id),
+        sellerName: salesAccounts.length > 1 ? sellerById.get(order.sales_account_id) : undefined,
+      };
+    });
+  }, [orders, manifestByOrder, latestEvents, alertedIds, salesAccounts]);
+
+  const shownRows = useMemo(
+    () =>
+      rows.filter(({ order, manifest, branch }) => {
+        if (statusFilter === "unremitted") {
+          if (order.order_status !== "delivered" || order.remitted_at) return false;
+        } else if (statusFilter !== "all" && order.order_status !== statusFilter) return false;
+        if (filters.seller !== "all" && order.sales_account_id !== filters.seller) return false;
+        if (filters.branch !== "all" && branch !== filters.branch) return false;
+        if (!isDateInRange(order.created_at, filters)) return false;
+        return matchesOrderSearch(order, query, { trackingId: manifest?.tracking_id, branch });
+      }),
+    [rows, statusFilter, filters, query]
+  );
+  const shownOrders = useMemo(() => shownRows.map((row) => row.order), [shownRows]);
+
+  // Ticks only ever cover orders on screen: drop the rest as the list changes,
+  // before anything renders with them.
+  const shownIds = useMemo(() => new Set(shownOrders.map((o) => o.id)), [shownOrders]);
+  const ticked = pruneSelection(selected, shownIds);
+  if (ticked !== selected) setSelected(ticked);
+  const tickedOrders = shownOrders.filter((o) => ticked.has(o.id));
+  const printPlan = planPrint(shownOrders, ticked, manifestByOrder);
+  const bookPlan = useMemo(() => planBulkBooking(orders, ticked, failedBookings), [orders, ticked, failedBookings]);
+
+  const counts = useMemo(() => {
+    const out: Record<StatusFilter, number> = {
+      all: orders.length, pending: 0, booked: 0, delivered: 0, returned: 0, cancelled: 0, unremitted: 0,
+    };
+    for (const order of orders) {
+      out[order.order_status]++;
+      if (order.order_status === "delivered" && !order.remitted_at) out.unremitted++;
+    }
+    return out;
+  }, [orders]);
+
+  // Branches that currently hold at least one of the loaded orders, busiest first.
+  const branchCounts = useMemo(() => {
+    const out = new Map<string, number>();
+    for (const { branch } of rows) if (branch) out.set(branch, (out.get(branch) ?? 0) + 1);
+    return [...out].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  }, [rows]);
+  const sellerCounts = useMemo(() => {
+    const out = new Map<string, number>();
+    for (const order of orders) out.set(order.sales_account_id, (out.get(order.sales_account_id) ?? 0) + 1);
+    return out;
+  }, [orders]);
+
+  const unpaidTotal = useMemo(
+    () => sumCod(orders.filter((o) => o.order_status === "delivered" && !o.remitted_at)),
+    [orders]
+  );
+  const openCalls = useMemo(() => openDeliveryCalls(deliveryAttempts, orders).length, [deliveryAttempts, orders]);
+
+  const chips = activeFilters(filters, salesAccounts);
+  const isFiltered = statusFilter !== "all" || chips.length > 0 || Boolean(query.trim());
+  const resetFilters = () => {
+    setStatusFilter("all");
+    setFilters(NO_FILTERS);
+    setSearch("");
+  };
+
+  // --- Actions on one order --------------------------------------------------
+
+  const setOrderBusy = (orderId: string, label: string | null) =>
+    setBusy((prev) => {
+      const next = new Map(prev);
+      if (label) next.set(orderId, label);
+      else next.delete(orderId);
+      return next;
+    });
+
+  async function runFor(order: Order, label: string, fallback: string, work: () => Promise<void>) {
+    setOrderBusy(order.id, label);
     setError(null);
     try {
-      const res = await fetch("/api/parse", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ raw_text: rawText }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-      setForm({
-        sales_account_id: salesAccounts.find((account) => account.is_default)?.id ?? "00000000-0000-4000-8000-000000000001",
-        customer_name: data.name,
-        phone_number: data.phone,
-        phone_2: data.phone_2 || "",
-        parsed_address: data.address,
-        city: data.city ?? "",
-        city_id: null, // parser returns a name only; operator picks the exact city
-        district: data.district,
-        items: [],
-        shipping_fee: String(data.shipping_fee),
-        discount: "",
-        payment_method: "cod",
-        replaces_order_id: "",
-      });
+      await work();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Parsing failed");
+      setError(errorText(err, fallback));
     } finally {
-      setParsing(false);
+      setOrderBusy(order.id, null);
     }
   }
 
-  async function handleSave() {
-    if (!form) return;
-    setSaving(true);
-    setError(null);
+  async function bookOne(order: Order) {
+    if (bookingRef.current) return;
+    bookingRef.current = true;
     try {
-      const res = await fetch("/api/orders", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...form,
-          raw_address: rawText,
-          shipping_fee: Number(form.shipping_fee || 0),
-          discount: Number(form.discount || 0),
-          payment_method: form.payment_method,
-          replaces_order_id: form.replaces_order_id || null,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-      setForm(null);
-      setRawText("");
-      setShowManual(false);
-      await refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Save failed");
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function handleSalesAccountChange(orderId: string, salesAccountId: string) {
-    setSellerSavingId(orderId);
-    setError(null);
-    try {
-      const res = await fetch(`/api/orders/${orderId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sales_account_id: salesAccountId }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-      setOrders((current) => current.map((order) => order.id === orderId ? data.order : order));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Seller update failed");
-    } finally {
-      setSellerSavingId(null);
-    }
-  }
-
-  async function handleBook(orderId: string) {
-    // Last line of defence against shipping the same parcel twice: if this
-    // customer already has another recent, un-returned order, make the operator
-    // confirm before a second courier booking goes out.
-    const order = orders.find((o) => o.id === orderId);
-    if (order) {
-      const dups = findDuplicates(orders, order);
-      if (dups.length > 0) {
-        const lines = dups
-          .slice(0, 4)
-          .map((d) => {
-            const ref = d.order.order_no || d.order.id.slice(0, 8);
-            const when =
-              d.hoursApart < 1 ? "just now" : `${Math.round(d.hoursApart)}h earlier`;
-            const flags = [
-              d.alreadyShipped ? `already ${d.order.order_status}` : d.order.order_status,
-              d.sameItem ? "same item" : "different item",
-            ].join(", ");
-            return `• ${ref} — Rs. ${d.order.total_cod} (${flags}, ${when})`;
-          })
-          .join("\n");
-        const shipped = dups.some((d) => d.alreadyShipped);
-        const ok = confirm(
-          `⚠️ Possible duplicate for ${order.customer_name} (${order.phone_number}).\n\n` +
-            `This customer already has ${dups.length} recent order${dups.length > 1 ? "s" : ""}:\n${lines}\n\n` +
-            (shipped
-              ? "One of them has ALREADY shipped — booking this too means two parcels go out.\n\n"
-              : "") +
-            "Book and ship this one anyway?"
-        );
+      // Last line of defence against shipping the same parcel twice.
+      const duplicates = findDuplicates(orders, order);
+      const failedBefore = failedBookings.has(order.id);
+      if (duplicates.length > 0 || failedBefore) {
+        const ok = await confirm({
+          title: duplicates.length > 0 ? "Possible duplicate order" : "Check the courier portal first",
+          message: <BookingWarning order={order} duplicates={duplicates} failedBefore={failedBefore} />,
+          confirmLabel: "Book anyway",
+          cancelLabel: "Don’t book",
+          danger: true,
+        });
         if (!ok) return;
       }
-    }
-    setBookingId(orderId);
-    setError(null);
-    try {
-      const res = await fetch(`/api/orders/${orderId}/book`, { method: "POST" });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-      if (data.manifest?.pdf_label_url) {
-        window.open(data.manifest.pdf_label_url, "_blank");
+      setBookingLocked(true);
+      setOrderBusy(order.id, "Booking…");
+      setError(null);
+      try {
+        const { manifest } = await requestBooking(order.id);
+        setFailedBookings((prev) => new Set([...prev].filter((id) => id !== order.id)));
+        if (manifest.pdf_label_url) window.open(manifest.pdf_label_url, "_blank");
+        setNotice(`📦 ${order.customer_name} is booked · ${manifest.tracking_id}`);
+        await refresh();
+      } catch (err) {
+        setFailedBookings((prev) => new Set(prev).add(order.id));
+        setError(
+          `${orderRef(order)} booking failed: ${errorText(err, "Booking failed").replace(/[.\s]*$/, ".")} ` +
+            "The courier may still have received it, so check the courier portal before you book it again."
+        );
       }
-      await refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Booking failed");
     } finally {
-      setBookingId(null);
+      setOrderBusy(order.id, null);
+      bookingRef.current = false;
+      setBookingLocked(false);
     }
   }
 
   // Manually (re)send a tracking alert to the customer. Confirms first if it has
   // already been sent, so a resend is always deliberate.
-  async function handleSendAlert(order: Order, kind: AlertKind, alreadySent: boolean) {
+  async function sendAlert(order: Order, kind: AlertKind, alreadySent: boolean) {
     const label = ALERT_LABELS[kind];
     if (
       alreadySent &&
-      !confirm(
-        `The "${label}" message was already sent to ${order.customer_name}.\n\nSend it again?`
-      )
+      !(await confirm({
+        title: "Send it again?",
+        message: `The “${label}” message was already sent to ${order.customer_name}.`,
+        confirmLabel: "Send again",
+        danger: true,
+      }))
     )
       return;
     setAlertBusy(`${order.id}:${kind}`);
     setError(null);
     try {
-      const res = await fetch(`/api/orders/${order.id}/alert`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kind }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      await sendJson(`/api/orders/${order.id}/alert`, "POST", { kind });
       await refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : `Couldn't send the ${label} message`);
+      setError(errorText(err, `Couldn't send the ${label} message`));
     } finally {
       setAlertBusy(null);
     }
   }
 
-  async function handleStatusChange(orderId: string, status: OrderStatus) {
-    await fetch(`/api/orders/${orderId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status }),
-    });
-    await refresh();
-  }
-
   // Back out of a cancellation: a booked parcel (it has a waybill) returns to
   // booked, anything else to pending. Stock moves back out with it.
-  async function handleUndoCancel(order: Order) {
-    const hasWaybill = manifests.some((m) => m.order_id === order.id);
-    const next: OrderStatus = hasWaybill ? "booked" : "pending";
-    if (!confirm(`Restore ${order.order_no ?? order.customer_name} to ${next}?`)) return;
-    await handleStatusChange(order.id, next);
-  }
-
-  async function handleCopy(order: Order) {
-    const manifest = manifests.find((m) => m.order_id === order.id);
-    await navigator.clipboard.writeText(confirmationBlock(order, manifest, msgTemplates, businessName));
-    setCopiedId(order.id);
-    setTimeout(() => setCopiedId(null), 1500);
-  }
-
-  // --- Return workflow: apology message + one-click second attempt ----------
-
-  async function handleRedeliverOffer(order: Order) {
-    setError(null);
-    try {
-      const res = await fetch("/api/whatsapp/send", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          chatId: phoneToChatId(order.phone_number),
-          text: makeTemplates(msgTemplates, businessName).returnedApology(),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-      setRedeliverSentId(order.id);
-      setTimeout(() => setRedeliverSentId(null), 2500);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Send failed");
-    }
-  }
-
-  async function handleRebook(order: Order) {
-    if (!confirm(`Re-book for ${order.customer_name} (Rs. ${order.total_cod})? A fresh pending order is created — book it when the customer confirms.`))
-      return;
-    setRebookingId(order.id);
-    setError(null);
-    try {
-      const res = await fetch(`/api/orders/${order.id}/rebook`, { method: "POST" });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-      await refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Re-book failed");
-    } finally {
-      setRebookingId(null);
-    }
-  }
-
-  async function handleDelete(order: Order) {
-    const ref = order.order_no ? `${order.order_no} — ` : "";
-    if (
-      !confirm(
-        `Archive order ${ref}${order.customer_name} (Rs. ${order.total_cod})?\n\nIt will leave the operational list, but its tracking, stock, and financial history will be preserved.`
-      )
-    )
-      return;
-    setDeletingId(order.id);
-    setError(null);
-    try {
-      const res = await fetch(`/api/orders/${order.id}`, { method: "DELETE" });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-      if (expandedId === order.id) setExpandedId(null);
-      await refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Archive failed");
-    } finally {
-      setDeletingId(null);
-    }
-  }
-
-  // Orders that share a customer + a 72h window with another live order — the
-  // set the list badges as "possible duplicate".
-  const dupIds = useMemo(() => duplicateOrderIds(orders), [orders]);
-  const salesAccountById = useMemo(
-    () => new Map(salesAccounts.map((account) => [account.id, account])),
-    [salesAccounts]
-  );
-
-  // --- Cash reconciliation ---------------------------------------------------
-
-  const openCalls = useMemo(
-    () => openDeliveryCalls(deliveryAttempts, orders).length,
-    [deliveryAttempts, orders]
-  );
-
-  const unremitted = orders.filter((o) => o.order_status === "delivered" && !o.remitted_at);
-  const unremittedTotal = unremitted.reduce((sum, o) => sum + Number(o.total_cod), 0);
-
-  // --- Filters & Metrics Calculations ---------------------------------------
-
-  const filteredOrders = useMemo(() => {
-    return orders.filter((order) => {
-      // 1. Status Filter
-      if (statusFilter === "pending" && order.order_status !== "pending") return false;
-      if (statusFilter === "booked" && order.order_status !== "booked") return false;
-      if (statusFilter === "delivered" && order.order_status !== "delivered") return false;
-      if (statusFilter === "returned" && order.order_status !== "returned") return false;
-      if (statusFilter === "cancelled" && order.order_status !== "cancelled") return false;
-      if (statusFilter === "unremitted" && !(order.order_status === "delivered" && !order.remitted_at)) return false;
-      if (salesAccountFilter !== "all" && order.sales_account_id !== salesAccountFilter) return false;
-      const manifest = manifests.find((m) => m.order_id === order.id);
-      const branch = manifest?.courier_branch ? branchDisplayName(manifest.courier_branch) : "";
-      if (branchFilter !== "all" && branch !== branchFilter) return false;
-
-      // 2. Date Filter
-      if (!isDateInRange(order.created_at, datePreset, customStart, customEnd)) return false;
-
-      // 3. Search query
-      const q = search.trim().toLowerCase();
-      if (!q) return true;
-      return [
-        branch,
-        order.customer_name,
-        order.phone_number,
-        order.phone_2,
-        order.city,
-        order.district,
-        order.item_name,
-        order.order_status,
-        manifest?.tracking_id ?? "",
-      ]
-        .join(" ")
-        .toLowerCase()
-        .includes(q);
+  async function undoCancel(order: Order) {
+    const next: OrderStatus = manifestByOrder.has(order.id) ? "booked" : "pending";
+    const ok = await confirm({
+      title: `Restore ${order.order_no ?? order.customer_name}?`,
+      message: `The order goes back to ${STATUS_LABEL[next].toLowerCase()}.`,
+      confirmLabel: "Restore order",
     });
-  }, [orders, manifests, statusFilter, salesAccountFilter, branchFilter, datePreset, customStart, customEnd, search]);
+    if (!ok) return;
+    await runFor(order, "Restoring…", "Could not restore the order", async () => {
+      await sendJson(`/api/orders/${order.id}`, "PATCH", { status: next });
+      await refresh();
+    });
+  }
 
-  // Branches that currently hold at least one of the loaded orders, busiest first.
-  const branchCounts = useMemo(() => {
-    const liveOrderIds = new Set(orders.map((order) => order.id));
-    const counts = new Map<string, number>();
-    for (const manifest of manifests) {
-      if (!manifest.courier_branch || !liveOrderIds.has(manifest.order_id)) continue;
-      const name = branchDisplayName(manifest.courier_branch);
-      counts.set(name, (counts.get(name) ?? 0) + 1);
+  async function copyConfirmation(order: Order) {
+    const text = makeTemplates(msgTemplates, businessName).shippedConfirmation(
+      order.total_cod,
+      manifestByOrder.get(order.id)?.tracking_id,
+      isPrepaid(order)
+    );
+    try {
+      await navigator.clipboard.writeText(text);
+      setNotice(`📋 Confirmation for ${order.customer_name} copied`);
+    } catch {
+      setError("The browser blocked copying. Allow clipboard access and try again.");
     }
-    return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  }, [orders, manifests]);
+  }
 
-  const filteredTotalCod = useMemo(() => {
-    return filteredOrders.reduce((sum, o) => sum + Number(o.total_cod || 0), 0);
-  }, [filteredOrders]);
+  // --- Return workflow: apology message + one-click second attempt -----------
 
-  const todayOrders = useMemo(() => {
-    const now = new Date();
-    return orders.filter((o) => isSameDay(new Date(o.created_at), now));
-  }, [orders]);
+  const offerRedelivery = (order: Order) =>
+    runFor(order, "Sending…", "Send failed", async () => {
+      await sendJson("/api/whatsapp/send", "POST", {
+        chatId: phoneToChatId(order.phone_number),
+        text: makeTemplates(msgTemplates, businessName).returnedApology(),
+      });
+      setNotice(`💬 Redelivery offer sent to ${order.customer_name}`);
+    });
 
-  const todayCodTotal = useMemo(() => {
-    return todayOrders.reduce((sum, o) => sum + Number(o.total_cod || 0), 0);
-  }, [todayOrders]);
+  async function rebook(order: Order) {
+    const ok = await confirm({
+      title: `Re-book for ${order.customer_name}?`,
+      message: `A fresh pending order is created (${amountInWords(order)}). Book it when the customer confirms.`,
+      confirmLabel: "Create order",
+    });
+    if (!ok) return;
+    await runFor(order, "Cloning…", "Re-book failed", async () => {
+      await sendJson(`/api/orders/${order.id}/rebook`, "POST");
+      await refresh();
+      setNotice(`🔁 A new pending order for ${order.customer_name} is in the list`);
+    });
+  }
 
-  const pendingCount = useMemo(() => {
-    return orders.filter((o) => o.order_status === "pending").length;
-  }, [orders]);
+  async function archive(order: Order) {
+    const ok = await confirm({
+      title: `Archive ${orderRef(order)}?`,
+      message: (
+        <>
+          <p>
+            {order.customer_name} · {amountInWords(order)}
+          </p>
+          <p>
+            It will leave the operational list, but its tracking, stock, and financial history will be preserved. It
+            can’t be brought back to the list from the app.
+          </p>
+        </>
+      ),
+      confirmLabel: "Archive order",
+      cancelLabel: "Keep order",
+      danger: true,
+    });
+    if (!ok) return;
+    await runFor(order, "Archiving…", "Archive failed", async () => {
+      await sendJson(`/api/orders/${order.id}`, "DELETE");
+      await refresh();
+      setNotice(`🗄️ ${orderRef(order)} archived`);
+    });
+  }
 
-  const bookedCount = useMemo(() => {
-    return orders.filter((o) => o.order_status === "booked").length;
-  }, [orders]);
-
-  const deliveredCount = useMemo(() => {
-    return orders.filter((o) => o.order_status === "delivered").length;
-  }, [orders]);
-
-  const returnedCount = useMemo(() => {
-    return orders.filter((o) => o.order_status === "returned").length;
-  }, [orders]);
-
-  const cancelledCount = useMemo(() => {
-    return orders.filter((o) => o.order_status === "cancelled").length;
-  }, [orders]);
-
-  const isFiltered = statusFilter !== "all" || salesAccountFilter !== "all" || branchFilter !== "all" || datePreset !== "all" || Boolean(search.trim()) || Boolean(customStart) || Boolean(customEnd);
-
-  const resetFilters = () => {
-    setStatusFilter("all");
-    setSalesAccountFilter("all");
-    setBranchFilter("all");
-    setDatePreset("all");
-    setCustomStart("");
-    setCustomEnd("");
-    setSearch("");
+  const openFor = (kind: OpenDialog["kind"]) => (order: Order) => setDialog({ kind, orderId: order.id });
+  const actions: OrderActions = {
+    book: (order) => void bookOne(order),
+    offerRedelivery: (order) => void offerRedelivery(order),
+    timeline: openFor("timeline"),
+    changeStatus: openFor("status"),
+    changeSeller: openFor("seller"),
+    copy: (order) => void copyConfirmation(order),
+    rebook: (order) => void rebook(order),
+    cancel: openFor("cancel"),
+    undoCancel: (order) => void undoCancel(order),
+    archive: (order) => void archive(order),
   };
 
-  const setField = (
-    field: Exclude<keyof ReviewForm, "items" | "city_id" | "payment_method">,
-    value: string
-  ) => {
-    setForm((f) => {
-      if (!f) return f;
-      const next = { ...f, [field]: value };
-      if (field === "district") next.shipping_fee = String(shippingFeeFor(value));
+  // --- Actions on the ticked orders ------------------------------------------
+
+  const toggleTick = (id: string) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(id)) next.add(id);
       return next;
     });
+
+  const openBulkBooking = () => {
+    if (bookingRef.current) return;
+    bookingRef.current = true;
+    setBookingLocked(true);
+    setBookingPlan(bookPlan);
+  };
+  const closeBulkBooking = () => {
+    bookingRef.current = false;
+    setBookingLocked(false);
+    setBookingPlan(null);
+    // After a run the bar may be gone; don't drop keyboard users at the top.
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) headingRef.current?.focus();
+    });
+  };
+  const finishBulkBooking = (result: BookingRunResult<BookingAnswer>) => {
+    const { failed } = result;
+    setFailedBookings((prev) => {
+      const next = new Set(prev);
+      for (const { id } of result.booked) next.delete(id);
+      if (failed) next.add(failed.id);
+      return next;
+    });
+    // Only what never went out stays ticked, so carrying on is one tap.
+    setSelected(new Set(result.notAttempted));
+    void refresh();
   };
 
-  // Order value vs. what the courier collects — identical for COD, and Rs. 0 to
-  // collect on a bank transfer or a replacement.
-  const orderTotal = form
-    ? Math.max(
-        0,
-        itemsSubtotal(form.items) + Number(form.shipping_fee || 0) - Number(form.discount || 0)
-      )
-    : 0;
-  const formPrepaid = form ? form.payment_method !== "cod" : false;
-  const totalCod = formPrepaid ? 0 : orderTotal;
+  const printLabels = (ids: string[]) => {
+    try {
+      sessionStorage.setItem(PICKED_INVOICES_KEY, JSON.stringify(ids));
+    } catch {
+      setError("This browser blocked handing the ticked orders over. Open Print invoices and pick them there.");
+      return;
+    }
+    router.push("/invoices?picked=1");
+  };
+
+  // --- Render ----------------------------------------------------------------
+
+  const dialogOrder = dialog ? orderById.get(dialog.orderId) : undefined;
+  const closeDialog = () => setDialog(null);
+  const pageMenu: ActionItem[] = [
+    {
+      key: "sync",
+      icon: "📡",
+      label: syncing ? "Checking courier…" : "Sync tracking",
+      hint: lastSync ?? undefined,
+      disabled: syncing,
+      onSelect: () => void syncTracking(false),
+    },
+    { key: "reports", icon: "📊", label: "Reports & exports", href: "/reports" },
+    { key: "invoices", icon: "🖨️", label: "Print invoices", href: "/invoices" },
+    ...(statusFilter === "pending" || statusFilter === "booked"
+      ? [
+          {
+            key: "notify",
+            icon: "📢",
+            label: `Notify ${statusFilter} customers`,
+            hint: "Holiday, delay or courier strike",
+            href: `/announcements?audience=${statusFilter}`,
+            divider: true,
+          },
+        ]
+      : []),
+  ];
+
+  const alertChip =
+    "inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl border-2 px-3 font-display text-xs font-extrabold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-frog lg:min-h-9";
+  const alerts = (openCalls > 0 || counts.unremitted > 0) && (
+    <div className="flex gap-2 overflow-x-auto [scrollbar-width:none] max-lg:order-last max-lg:w-full">
+      {openCalls > 0 && (
+        <Link href="/delivery" className={`${alertChip} border-flame/50 bg-flame-tint text-flame-dark hover:border-flame`}>
+          ☎️ {openCalls} delivery call{openCalls === 1 ? "" : "s"} open
+        </Link>
+      )}
+      {counts.unremitted > 0 && (
+        <Link href="/payouts" className={`${alertChip} border-gold/60 bg-gold/10 text-gold-dark hover:border-gold`}>
+          💰 {rs(unpaidTotal)} awaiting from courier
+        </Link>
+      )}
+    </div>
+  );
+
+  const listProps = {
+    rows: shownRows,
+    selected: ticked,
+    onToggle: toggleTick,
+    actions,
+    busy,
+    bookingLocked,
+    manySellers: salesAccounts.length > 1,
+  };
+
+  const selectAll = (all: boolean) => setSelected(all ? new Set(shownIds) : new Set());
+  const listTotals = (
+    <p className="min-w-0 text-right text-xs font-bold text-ink-soft lg:shrink-0" aria-live="polite">
+      {isFiltered ? `${shownRows.length} of ${orders.length}` : shownRows.length} order{shownRows.length === 1 && !isFiltered ? "" : "s"}
+      {codParts(shownOrders).map((part, i) => (
+        <span key={part} className={i > 0 ? "block xl:inline" : undefined}>
+          <span className={i > 0 ? "hidden xl:inline" : undefined}> · </span>
+          <span className="whitespace-nowrap text-ink">{part}</span>
+        </span>
+      ))}
+    </p>
+  );
 
   return (
-    <main className="mx-auto min-w-0 max-w-5xl space-y-5 p-4 sm:p-6">
-      <header className="flex items-center gap-3">
-        <Froggy mood={orders.length > 0 ? "happy" : "idle"} size={56} />
-        <div className="min-w-0 flex-1">
-          <h1 className="font-display text-2xl font-extrabold text-ink">Orders &amp; tracking</h1>
-          <p className="font-display text-sm font-bold leading-snug text-ink-soft">
-            Every order, its courier status, and the full delivery timeline
-          </p>
-        </div>
-        <details className="group relative ml-auto lg:hidden">
-          <summary className="btn3d flex min-h-11 min-w-11 cursor-pointer list-none items-center justify-center border-cardline bg-surface px-3 font-display text-xl font-extrabold text-ink" aria-label="Open order actions">
-            •••
-          </summary>
-          <div className="absolute right-0 z-30 mt-2 grid w-[min(18rem,calc(100vw-2rem))] gap-2 rounded-2xl border-2 border-cardline bg-surface p-3 shadow-xl">
-            <Button tone={showManual ? "ghost" : "gold"} onClick={() => { setShowManual((v) => !v); if (showManual) { setForm(null); setRawText(""); } }} className="w-full">
-              {showManual ? "✕ Close manual order" : "＋ Add manual order"}
-            </Button>
-            <Button tone="grape" onClick={syncTracking} disabled={syncing} className="w-full">
-              {syncing ? "📡 Checking courier…" : "📡 Sync tracking"}
-            </Button>
-            <Link href="/reports" className="btn3d flex min-h-11 items-center justify-center border-cardline bg-surface px-3 font-display text-sm font-extrabold text-ink">📊 Reports &amp; exports</Link>
-            <Link href="/invoices" className="block"><Button tone="sky" className="w-full">🖨️ Print invoices</Button></Link>
-          </div>
-        </details>
-        <div className="hidden gap-2 lg:ml-auto lg:flex">
-          <Button
-            tone={showManual ? "ghost" : "gold"}
-            onClick={() => {
-              setShowManual((v) => !v);
-              if (showManual) {
-                setForm(null);
-                setRawText("");
-              }
-            }}
-          >
-            {showManual ? "✕ Close" : "＋ Add manual order"}
-          </Button>
-          <Button tone="grape" onClick={syncTracking} disabled={syncing}>
-            {syncing ? "📡 Checking courier…" : "📡 Sync tracking"}
-          </Button>
-          <Link href="/reports" className="btn3d inline-flex items-center border-cardline bg-surface px-4 py-2 font-display text-sm font-extrabold text-ink">📊 Reports &amp; exports</Link>
-          <Link href="/invoices">
-            <Button tone="sky">🖨️ Print invoices</Button>
-          </Link>
-        </div>
+    <div className={`mx-auto min-w-0 max-w-7xl space-y-2 px-4 pt-3 sm:px-6 lg:space-y-2.5 lg:pt-4 ${ticked.size > 0 ? "pb-48 lg:pb-32" : "pb-8"}`}>
+      <header className="flex flex-wrap items-center gap-2 lg:gap-3">
+        <h1 ref={headingRef} tabIndex={-1} className="font-display text-2xl font-extrabold leading-none text-ink outline-none">Orders</h1>
+        {alerts}
+        <span className="min-w-0 flex-1 truncate text-right text-xs font-bold text-ink-soft" role="status">
+          {syncing ? "Checking courier…" : ""}
+        </span>
+        <Button
+          tone={showManual ? "ghost" : "gold"}
+          aria-expanded={showManual}
+          onClick={() => setShowManual((v) => !v)}
+          className="min-h-11 !px-4 !py-0 text-sm"
+        >
+          {showManual ? "✕ Close" : "＋ Add order"}
+        </Button>
+        <ActionMenu label="More order tools" title="Order tools" items={pageMenu} className="h-11 w-11" />
       </header>
 
-      {/* Search is the front door: any waybill, name, phone or order number. */}
-      <button
-        type="button"
-        onClick={() => openGlobalSearch()}
-        className="flex min-h-16 w-full items-center gap-3 rounded-2xl border-2 border-frog/50 bg-surface px-4 text-left shadow-sm transition hover:border-frog focus-visible:outline-2 focus-visible:outline-frog"
-      >
-        <span className="text-2xl" aria-hidden="true">🔍</span>
-        <span className="min-w-0 flex-1">
-          <span className="block font-display text-lg font-extrabold text-ink">Find an order</span>
-          <span className="block truncate text-sm font-bold text-ink-soft">
-            Waybill, customer name, phone or order no. Shows the branch, its phone and the customer&apos;s history.
-          </span>
-        </span>
-        <kbd className="hidden rounded-md border border-cardline bg-surface-soft px-2 py-0.5 font-mono text-xs text-ink-soft sm:inline">/</kbd>
-      </button>
-
-      <div className="grid gap-2 sm:grid-cols-2">
-        <Link
-          href="/delivery"
-          className={`flex min-h-12 items-center justify-between gap-3 rounded-xl border-2 px-4 py-2 font-display text-sm font-extrabold transition ${openCalls > 0 ? "border-flame/50 bg-flame-tint text-flame-dark hover:border-flame" : "border-cardline bg-surface text-ink-soft hover:border-frog"}`}
-        >
-          <span>☎ Delivery desk {openCalls > 0 ? `· ${openCalls} call${openCalls === 1 ? "" : "s"} open` : "· all caught up"}</span>
-          <span aria-hidden="true">→</span>
-        </Link>
-        <Link
-          href="/payouts"
-          className={`flex min-h-12 items-center justify-between gap-3 rounded-xl border-2 px-4 py-2 font-display text-sm font-extrabold transition ${unremitted.length > 0 ? "border-gold/60 bg-gold/10 text-gold-dark hover:border-gold" : "border-cardline bg-surface text-ink-soft hover:border-frog"}`}
-        >
-          <span>
-            💰 Courier payouts
-            {unremitted.length > 0 ? ` · Rs. ${unremittedTotal.toLocaleString("en-LK")} awaiting` : ""}
-          </span>
-          <span aria-hidden="true">→</span>
-        </Link>
-      </div>
-
-      {syncNote && (
-        <Card className="animate-pop p-3">
-          <p className="font-display text-sm font-bold text-ink">{syncNote}</p>
-        </Card>
-      )}
-
       {!usingSupabase && (
-        <Card className="!border-gold bg-gold/10 p-3">
-          <p className="font-display text-xs font-bold text-ink">
-            ⚠️ Running on the in-memory store — orders are lost on restart. Set DATABASE_URL in
-            .env.local to persist.
-          </p>
-        </Card>
-      )}
-
-      {error && (
-        <p className="rounded-xl border-2 border-[#f3c1c1] bg-[#fdecec] p-3 font-display text-sm font-bold text-[#c04545]">
-          {error}
+        <p data-dev-warning className="truncate text-xs font-bold text-gold-dark">
+          ⚠️ In-memory store: orders are lost on restart. Set DATABASE_URL to persist.
         </p>
       )}
 
       {showManual && (
-        <>
-      <Card className="p-5">
-        <h2 className="mb-2 font-display text-lg font-extrabold text-ink">
-          Paste raw text
-        </h2>
-        <p className="mb-2 font-display text-xs font-bold text-ink-soft">
-          For orders that didn&apos;t arrive on WhatsApp (a phone call, Instagram, a walk-in).
-          WhatsApp chats parse automatically in the workspace — you don&apos;t need this for those.
-        </p>
-        <textarea
-          className="h-32 w-full rounded-xl border-2 border-cardline bg-cream/60 p-3 text-base font-semibold text-ink outline-none focus:border-frog sm:text-sm"
-          placeholder="Paste the customer's address message here…"
-          value={rawText}
-          onChange={(e) => setRawText(e.target.value)}
-        />
-        <Button
-          tone="grape"
-          onClick={handleParse}
-          disabled={parsing || !rawText.trim()}
-          className="mt-3"
-        >
-          {parsing ? "🤔 Parsing…" : "🪄 Parse with AI"}
-        </Button>
-      </Card>
-
-      {form && (
-        <Card className="animate-pop p-4 sm:p-5">
-          <h2 className="mb-3 font-display text-lg font-extrabold text-ink">2 · Verify &amp; save</h2>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className="font-display text-xs font-bold text-ink-soft sm:col-span-2">
-              Selling for
-              <select
-                className={inputCls}
-                value={form.sales_account_id}
-                onChange={(e) => setField("sales_account_id", e.target.value)}
-              >
-                {salesAccounts.map((account) => (
-                  <option key={account.id} value={account.id}>{account.name}</option>
-                ))}
-              </select>
-            </label>
-            <label className="font-display text-xs font-bold text-ink-soft">
-              Name
-              <input
-                className={inputCls}
-                value={form.customer_name}
-                onChange={(e) => setField("customer_name", e.target.value)}
-              />
-            </label>
-            <label className="font-display text-xs font-bold text-ink-soft">
-              Phone
-              <input
-                className={inputCls}
-                value={form.phone_number}
-                onChange={(e) => setField("phone_number", e.target.value)}
-              />
-              {form.phone_number.replace(/\D/g, "").length >= 9 &&
-                (() => {
-                  const risk = customerRisk(orders, form.phone_number);
-                  return (
-                    <span
-                      className={
-                        "mt-1 inline-block rounded-full px-2 py-0.5 font-display text-[10px] font-extrabold " +
-                        (risk.tier === "risky"
-                          ? "bg-flame-tint text-flame-dark"
-                          : risk.tier === "watch"
-                            ? "bg-gold/25 text-gold-dark"
-                            : risk.tier === "good"
-                              ? "bg-pond text-frog-dark"
-                              : "bg-[#f2ede3] text-ink-soft")
-                      }
-                    >
-                      {risk.emoji} {risk.label}
-                    </span>
-                  );
-                })()}
-              {form.phone_number.replace(/\D/g, "").length >= 9 &&
-                (() => {
-                  const recent = recentOrdersForPhone(orders, form.phone_number);
-                  if (recent.length === 0) return null;
-                  const r = recent[0];
-                  const ref = r.order_no || r.id.slice(0, 8);
-                  return (
-                    <div className="mt-1.5 rounded-lg border-2 border-flame/40 bg-flame-tint px-2.5 py-1.5 font-display text-[11px] font-bold text-flame-dark">
-                      ⚠️ This number already has {recent.length} recent order
-                      {recent.length > 1 ? "s" : ""} ({ref}
-                      {recent.length > 1 ? " +more" : ""}, {r.order_status}). Make sure this isn&rsquo;t
-                      the same order before saving.
-                    </div>
-                  );
-                })()}
-            </label>
-            <label className="font-display text-xs font-bold text-ink-soft">
-              Phone 2 (optional)
-              <input
-                className={inputCls}
-                value={form.phone_2}
-                onChange={(e) => setField("phone_2", e.target.value)}
-              />
-            </label>
-            <label className="font-display text-xs font-bold text-ink-soft sm:col-span-2">
-              Address
-              <input
-                className={inputCls}
-                value={form.parsed_address}
-                onChange={(e) => setField("parsed_address", e.target.value)}
-              />
-            </label>
-            <label className="font-display text-xs font-bold text-ink-soft">
-              City / Town
-              <CityPicker
-                className={inputCls}
-                value={form.city}
-                onChange={(city, cityId) =>
-                  setForm((f) => (f ? { ...f, city, city_id: cityId } : f))
-                }
-              />
-            </label>
-            <label className="font-display text-xs font-bold text-ink-soft">
-              District
-              <select
-                className={inputCls}
-                value={form.district}
-                onChange={(e) => setField("district", e.target.value)}
-              >
-                {DISTRICTS.map((d) => (
-                  <option key={d}>{d}</option>
-                ))}
-              </select>
-            </label>
-            <div className="sm:col-span-2">
-              <ItemsEditor
-                products={products}
-                items={form.items}
-                onChange={(items) => setForm((f) => (f ? { ...f, items } : f))}
-              />
-            </div>
-            <label className="font-display text-xs font-bold text-ink-soft">
-              Shipping (Rs.)
-              <input
-                type="number"
-                className={inputCls}
-                value={form.shipping_fee}
-                onChange={(e) => setField("shipping_fee", e.target.value)}
-              />
-            </label>
-            <label className="font-display text-xs font-bold text-ink-soft">
-              Discount (Rs.)
-              <input
-                type="number"
-                className={inputCls}
-                value={form.discount}
-                onChange={(e) => setField("discount", e.target.value)}
-              />
-            </label>
-            <div className="flex flex-col justify-end rounded-xl bg-gold/15 px-3 py-2 font-display text-sm font-extrabold text-ink">
-              <span>Courier collects: Rs. {totalCod}</span>
-              {formPrepaid && (
-                <span className="text-[11px] font-bold text-ink-soft">
-                  Order value Rs. {orderTotal}{" "}
-                  {form.payment_method === "bank_transfer" ? "(by bank transfer)" : "(our cost)"}
-                </span>
-              )}
-            </div>
-          </div>
-          {/* How the customer settles — replaces the old habit of zeroing the
-              parcel with a full-amount discount. */}
-          <div className="mt-3">
-            <p className="font-display text-xs font-bold text-ink-soft">Payment method</p>
-            <div className="mt-1 flex flex-wrap gap-2">
-              {PAYMENT_METHODS.map((m) => {
-                const meta = PAYMENT_METHOD_META[m];
-                const on = form.payment_method === m;
-                return (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() =>
-                      setForm((f) =>
-                        f
-                          ? {
-                              ...f,
-                              payment_method: m,
-                              replaces_order_id:
-                                m === "replacement" ? f.replaces_order_id : "",
-                            }
-                          : f
-                      )
-                    }
-                    className={`rounded-xl border-2 px-3 py-1.5 font-display text-xs font-extrabold transition ${
-                      on
-                        ? "border-frog bg-frog/15 text-ink"
-                        : "border-cardline bg-cream/60 text-ink-soft hover:border-frog/50"
-                    }`}
-                  >
-                    {meta.emoji} {meta.label}
-                  </button>
-                );
-              })}
-            </div>
-            <p className="mt-1 text-[11px] font-semibold text-ink-soft">
-              {PAYMENT_METHOD_META[form.payment_method].hint}
-            </p>
-          </div>
-          <Button tone="frog" onClick={handleSave} disabled={saving} className="mt-4">
-            {saving ? "Saving…" : "💾 Save order"}
-          </Button>
-        </Card>
+        <div className="space-y-3 pb-2">
+          <ManualOrderForm
+            orders={orders}
+            products={products}
+            salesAccounts={salesAccounts}
+            onError={setError}
+            onSaved={() => {
+              setShowManual(false);
+              return refresh();
+            }}
+          />
+        </div>
       )}
+
+      <div className="relative flex gap-2">
+        <input
+          type="search"
+          aria-label="Search this list"
+          placeholder="🔎 Name, phone, order no, waybill…"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          className="min-h-11 min-w-0 flex-1 rounded-xl border-2 border-cardline bg-surface px-3 text-base font-semibold text-ink outline-none placeholder:text-ink-soft focus:border-frog lg:text-sm"
+        />
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          aria-expanded={filtersOpen}
+          onClick={() => setFiltersOpen((v) => !v)}
+          className={`flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl border-2 px-3 font-display text-sm font-extrabold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-frog ${
+            chips.length > 0 ? "border-frog bg-pond text-frog-dark" : "border-cardline bg-surface text-ink hover:border-frog/50"
+          }`}
+        >
+          Filters
+          {chips.length > 0 && (
+            <span className="min-w-5 rounded-full bg-frog px-1.5 text-center text-xs leading-5 text-on-bright">
+              {chips.length}
+              <span className="sr-only"> active</span>
+            </span>
+          )}
+        </button>
+        {filtersOpen && (
+          <FiltersPanel
+            filters={filters}
+            onChange={setFilters}
+            sellers={salesAccounts}
+            sellerCounts={sellerCounts}
+            branches={branchCounts}
+            shown={shownRows.length}
+            onClose={() => setFiltersOpen(false)}
+          />
+        )}
+      </div>
+
+      <div className="flex items-center justify-between gap-4">
+        <StatusTabs value={statusFilter} counts={counts} onChange={setStatusFilter} />
+        {isDesktop && loaded && listTotals}
+      </div>
+
+      {chips.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {chips.map((chip) => (
+            <button
+              key={chip.key}
+              type="button"
+              onClick={() => setFilters(chip.cleared)}
+              aria-label={`Remove filter ${chip.label}`}
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border-2 border-frog/50 bg-pond px-3 font-display text-xs font-extrabold text-frog-dark outline-none hover:border-frog focus-visible:ring-2 focus-visible:ring-frog lg:min-h-8"
+            >
+              {chip.label} <span aria-hidden="true">✕</span>
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => setFilters(NO_FILTERS)}
+            className="min-h-11 rounded-xl px-3 font-display text-xs font-extrabold text-ink-soft underline underline-offset-2 outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-frog lg:min-h-8"
+          >
+            Clear all
+          </button>
+        </div>
+      )}
+
+      {!loaded ? (
+        <ListSkeleton />
+      ) : orders.length === 0 ? (
+        loadFailed ? (
+          <EmptyState mood="thinking" title="Orders did not load" text="Check your connection, then try again.">
+            <Button tone="frog" onClick={() => void refresh()}>Try again</Button>
+          </EmptyState>
+        ) : (
+          <EmptyState mood="sleepy" title="No orders yet" text="Orders you dispatch from the workspace show up here.">
+            <Button tone="gold" onClick={() => setShowManual(true)}>＋ Add order</Button>
+          </EmptyState>
+        )
+      ) : shownRows.length === 0 ? (
+        <EmptyState
+          mood="thinking"
+          title="No matching orders"
+          text={
+            query.trim()
+              ? `Nothing in this list matches “${query.trim()}”. Older orders may not be loaded here.`
+              : "No orders match the filters you picked."
+          }
+        >
+          {query.trim() && (
+            <Button tone="frog" onClick={() => openGlobalSearch(query.trim())}>🔍 Search all orders</Button>
+          )}
+          <Button tone="ghost" onClick={resetFilters}>Clear search &amp; filters</Button>
+        </EmptyState>
+      ) : (
+        <>
+          {isDesktop ? (
+            <OrderTable {...listProps} onSelectAll={selectAll} />
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-x-3">
+                <SelectAll total={shownRows.length} ticked={ticked.size} onChange={selectAll}>
+                  Select all
+                </SelectAll>
+                {listTotals}
+              </div>
+              <OrderCards {...listProps} />
+            </>
+          )}
         </>
       )}
 
-      {/* Summary Metrics Bar */}
-      <section className="grid grid-cols-2 gap-3 sm:grid-cols-4" aria-label="Orders summary metrics">
-        <Card className="p-3 sm:p-4">
-          <div className="flex items-center justify-between text-xs font-bold text-ink-soft">
-            <span>📦 Total Orders</span>
-            <span className="rounded-full bg-surface-soft px-2 py-0.5 font-mono text-[10px] text-ink">{orders.length}</span>
-          </div>
-          <div className="mt-1 font-display text-lg font-extrabold text-ink sm:text-xl">
-            Rs. {orders.reduce((sum, o) => sum + Number(o.total_cod || 0), 0).toLocaleString("en-LK")}
-          </div>
-          <p className="mt-0.5 text-[11px] font-semibold text-ink-soft">Lifetime COD volume</p>
-        </Card>
-
-        <Card className="p-3 sm:p-4 !border-frog/40 bg-pond/40">
-          <div className="flex items-center justify-between text-xs font-bold text-frog-dark">
-            <span>☀️ Today&apos;s Orders</span>
-            <span className="rounded-full bg-frog/20 px-2 py-0.5 font-mono text-[10px] font-extrabold text-frog-dark">{todayOrders.length}</span>
-          </div>
-          <div className="mt-1 font-display text-lg font-extrabold text-frog-dark sm:text-xl">
-            Rs. {todayCodTotal.toLocaleString("en-LK")}
-          </div>
-          <p className="mt-0.5 text-[11px] font-semibold text-frog-dark/80">Placed today</p>
-        </Card>
-
-        <Card className="p-3 sm:p-4 !border-gold/40 bg-gold/10">
-          <div className="flex items-center justify-between text-xs font-bold text-gold-dark">
-            <span>⏳ Ready to Book</span>
-            <span className="rounded-full bg-gold/20 px-2 py-0.5 font-mono text-[10px] font-extrabold text-gold-dark">{pendingCount}</span>
-          </div>
-          <div className="mt-1 font-display text-lg font-extrabold text-gold-dark sm:text-xl">
-            {pendingCount} parcel{pendingCount === 1 ? "" : "s"}
-          </div>
-          <p className="mt-0.5 text-[11px] font-semibold text-gold-dark/80">Awaiting courier dispatch</p>
-        </Card>
-
-        <Card className="p-3 sm:p-4 !border-grape/40 bg-grape-tint/40">
-          <div className="flex items-center justify-between text-xs font-bold text-grape-dark">
-            <span>💰 Unremitted COD</span>
-            <span className="rounded-full bg-grape/20 px-2 py-0.5 font-mono text-[10px] font-extrabold text-grape-dark">{unremitted.length}</span>
-          </div>
-          <div className="mt-1 font-display text-lg font-extrabold text-grape-dark sm:text-xl">
-            Rs. {unremittedTotal.toLocaleString("en-LK")}
-          </div>
-          <p className="mt-0.5 text-[11px] font-semibold text-grape-dark/80">Collected by courier</p>
-        </Card>
-      </section>
-
-      <Card className="space-y-4 p-4 sm:p-5">
-        {/* Header & Search */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-cardline/60 pb-3">
-          <div>
-            <h2 className="font-display text-lg font-extrabold text-ink">
-              Orders List ({filteredOrders.length}{isFiltered ? ` of ${orders.length}` : ""})
-            </h2>
-            {isFiltered && (
-              <p className="text-xs font-bold text-frog-dark">
-                Filtered Total COD: <span className="font-extrabold">Rs. {filteredTotalCod.toLocaleString("en-LK")}</span>
-              </p>
-            )}
-          </div>
-
-          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-            <input
-              type="search"
-              className="min-h-11 w-full rounded-xl border-2 border-cardline bg-cream/60 px-3 py-2 text-base font-semibold text-ink outline-none focus:border-frog sm:w-64 sm:min-h-0 sm:py-1.5 sm:text-sm"
-              placeholder="🔎 Search name, phone, city, tracking…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-            {isFiltered && (
-              <Button tone="ghost" onClick={resetFilters} className="min-h-11 text-xs sm:min-h-0 sm:py-1">
-                ✕ Clear filters
-              </Button>
-            )}
-          </div>
+      {totalOrders > orders.length && (
+        <div className="flex flex-col items-center gap-2 pt-3 text-center">
+          <p className="text-sm font-bold text-ink-soft">
+            Showing the newest {orders.length} of {totalOrders} orders. Every pending, in-flight and unpaid order is
+            always loaded.
+          </p>
+          <Button tone="ghost" onClick={() => void loadOlderOrders()} disabled={loadingMore} className="min-h-11 text-sm">
+            {loadingMore ? "Loading…" : `Load ${Math.min(PAGE_SIZE, totalOrders - orders.length)} older orders`}
+          </Button>
         </div>
+      )}
 
-        {/* Date Filter Toolbar */}
-        <div className="space-y-2">
-          <span className="block shrink-0 font-display text-xs font-extrabold uppercase tracking-wide text-ink-soft">
-            📅 Date:
-          </span>
-          <div className="-mx-1 flex snap-x items-center gap-2 overflow-x-auto px-1 pb-1" role="group" aria-label="Filter orders by date">
-            {(
-              [
-                ["all", "All Time"],
-                ["today", "Today"],
-                ["yesterday", "Yesterday"],
-                ["7days", "Last 7 Days"],
-                ["month", "This Month"],
-                ["custom", "Custom Range"],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                onClick={() => setDatePreset(key)}
-                className={`min-h-11 shrink-0 snap-start rounded-xl border-2 px-3 py-2 font-display text-xs font-extrabold transition sm:min-h-0 sm:py-1 ${
-                  datePreset === key
-                    ? "border-frog bg-pond text-frog-dark shadow-xs"
-                    : "border-cardline bg-surface text-ink-soft hover:border-frog/50"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+      {ticked.size > 0 && (
+        <SelectionBar
+          count={ticked.size}
+          cod={codParts(tickedOrders).join(" · ")}
+          bookable={bookPlan.clear.length + bookPlan.flagged.length}
+          bookSkipped={bookPlan.skipped}
+          print={printPlan}
+          // Stays enabled under the review, so closing it can hand the focus back.
+          bookDisabled={bookingLocked && !bookingPlan}
+          onClear={() => setSelected(new Set())}
+          onBook={openBulkBooking}
+          onPrint={() => printLabels(printPlan.ids)}
+        />
+      )}
 
-          {/* Custom Date Inputs */}
-          {datePreset === "custom" && (
-            <div className="grid grid-cols-1 gap-2 rounded-xl border-2 border-cardline bg-cream/40 p-2 sm:ml-2 sm:mt-0 sm:flex sm:items-center">
-              <label className="grid gap-1 text-xs font-bold text-ink-soft sm:flex sm:items-center">
-                From:
-                <input
-                  type="date"
-                  value={customStart}
-                  onChange={(e) => setCustomStart(e.target.value)}
-                  className="min-h-11 rounded-lg border border-cardline bg-surface px-2 py-2 font-display text-base text-ink outline-none focus:border-frog sm:min-h-0 sm:py-0.5 sm:text-xs"
-                />
-              </label>
-              <label className="grid gap-1 text-xs font-bold text-ink-soft sm:flex sm:items-center">
-                To:
-                <input
-                  type="date"
-                  value={customEnd}
-                  onChange={(e) => setCustomEnd(e.target.value)}
-                  className="min-h-11 rounded-lg border border-cardline bg-surface px-2 py-2 font-display text-base text-ink outline-none focus:border-frog sm:min-h-0 sm:py-0.5 sm:text-xs"
-                />
-              </label>
-            </div>
-          )}
+      {(error || notice) && (
+        <div
+          className={`fixed inset-x-3 z-[45] mx-auto max-w-lg space-y-2 ${
+            ticked.size > 0 ? "bottom-[14.5rem] sm:bottom-52 lg:bottom-32" : "bottom-[calc(4.9rem+env(safe-area-inset-bottom))] lg:bottom-5"
+          }`}
+        >
+          {notice && <Toast role="status" text={notice} onClose={() => setNotice(null)} />}
+          {error && <Toast role="alert" text={error} onClose={() => setError(null)} />}
         </div>
+      )}
 
-        {/* Status Filter Toolbar */}
-        <div className="space-y-2">
-          <span className="block shrink-0 font-display text-xs font-extrabold uppercase tracking-wide text-ink-soft">
-            🏷️ Status:
-          </span>
-          <div className="-mx-1 flex snap-x items-center gap-2 overflow-x-auto px-1 pb-1" role="group" aria-label="Filter orders by status">
-            {(
-              [
-                ["all", `All (${orders.length})`],
-                ["pending", `Pending (${pendingCount})`],
-                ["booked", `Booked (${bookedCount})`],
-                ["delivered", `Delivered (${deliveredCount})`],
-                ["returned", `Returned (${returnedCount})`],
-                ["cancelled", `Cancelled (${cancelledCount})`],
-                ["unremitted", `Unremitted (${unremitted.length})`],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                onClick={() => setStatusFilter(key)}
-                className={`min-h-11 shrink-0 snap-start rounded-xl border-2 px-3 py-2 font-display text-xs font-extrabold transition sm:min-h-0 sm:py-1 ${
-                  statusFilter === key
-                    ? "border-grape bg-grape-tint text-grape-dark shadow-xs"
-                    : "border-cardline bg-surface text-ink-soft hover:border-grape/50"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          {(statusFilter === "booked" || statusFilter === "pending") && (
-            <Link
-              href={`/announcements?audience=${statusFilter}`}
-              className="inline-flex min-h-11 items-center gap-2 rounded-xl border-2 border-grape bg-grape-tint px-3 py-2 font-display text-xs font-extrabold text-grape-dark transition hover:bg-grape/20"
-            >
-              📢 Notify these customers
-              <span className="font-bold text-grape-dark/70">
-                holiday, delay or courier strike
-              </span>
-            </Link>
-          )}
-        </div>
-
-        {/* Financial owner filter */}
-        <div className="space-y-2">
-          <span className="block font-display text-xs font-extrabold uppercase tracking-wide text-ink-soft">
-            👤 Selling for:
-          </span>
-          <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1" role="group" aria-label="Filter orders by sales account">
-            <button
-              onClick={() => setSalesAccountFilter("all")}
-              className={`min-h-11 shrink-0 rounded-xl border-2 px-3 py-2 font-display text-xs font-extrabold ${salesAccountFilter === "all" ? "border-frog bg-pond text-frog-dark" : "border-cardline bg-surface text-ink-soft"}`}
-            >
-              All sellers
-            </button>
-            {salesAccounts.map((account) => (
-              <button
-                key={account.id}
-                onClick={() => setSalesAccountFilter(account.id)}
-                className={`min-h-11 shrink-0 rounded-xl border-2 px-3 py-2 font-display text-xs font-extrabold ${salesAccountFilter === account.id ? "border-grape bg-grape-tint text-grape-dark" : "border-cardline bg-surface text-ink-soft"}`}
-              >
-                {account.name} ({orders.filter((order) => order.sales_account_id === account.id).length})
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Courier branch filter */}
-        {branchCounts.length > 0 && (
-          <div className="space-y-2">
-            <span className="block font-display text-xs font-extrabold uppercase tracking-wide text-ink-soft">
-              📍 Courier branch:
-            </span>
-            <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1" role="group" aria-label="Filter orders by courier branch">
-              <button
-                onClick={() => setBranchFilter("all")}
-                className={`min-h-11 shrink-0 rounded-xl border-2 px-3 py-2 font-display text-xs font-extrabold ${branchFilter === "all" ? "border-frog bg-pond text-frog-dark" : "border-cardline bg-surface text-ink-soft"}`}
-              >
-                All branches
-              </button>
-              {branchCounts.map(([name, count]) => (
-                <button
-                  key={name}
-                  onClick={() => setBranchFilter(branchFilter === name ? "all" : name)}
-                  aria-pressed={branchFilter === name}
-                  style={{ "--branch-hue": branchHue(name) } as CSSProperties}
-                  className={`branch-chip inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl border-2 px-3 py-2 font-display text-xs font-extrabold ${branchFilter === name ? "ring-2 ring-ink ring-offset-1" : "opacity-80 hover:opacity-100"}`}
-                >
-                  <span aria-hidden className="branch-chip-dot h-2 w-2 rounded-full" />
-                  {name} ({count})
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Orders Table or Empty State */}
-        {orders.length === 0 ? (
-          <div className="flex flex-col items-center gap-2 p-8 text-center">
-            <Froggy mood="sleepy" size={72} />
-            <p className="font-display text-sm font-bold text-ink-soft">No orders recorded yet.</p>
-          </div>
-        ) : filteredOrders.length === 0 ? (
-          <div className="flex flex-col items-center gap-2 p-8 text-center rounded-2xl border-2 border-dashed border-cardline bg-surface-soft">
-            <Froggy mood="thinking" size={64} />
-            <h3 className="font-display text-base font-extrabold text-ink">No matching orders</h3>
-            <p className="font-display text-xs font-bold text-ink-soft max-w-sm">
-              No orders matched your active date range, status, or search query.
-            </p>
-            <Button tone="ghost" onClick={resetFilters} className="mt-2 text-xs">
-              Clear all filters
-            </Button>
-          </div>
-        ) : (
-          <>
-          <section className="space-y-3 md:hidden" aria-label="Orders">
-            {filteredOrders.map((order) => {
-              const manifest = manifests.find((m) => m.order_id === order.id);
-              const latest = latestByOrder.get(order.id);
-              const latestStyle = latest ? OUTCOME_STYLE[latest.outcome] : null;
-              const trackable = Boolean(manifest || latest || alertedIds.has(order.id));
-              const timelineProps = { order, manifest, version: timelineVersion, busyKey: alertBusy, onSend: handleSendAlert };
-              const archiveDisabled =
-                deletingId === order.id ||
-                order.order_status === "booked" ||
-                (order.order_status === "delivered" && !order.remitted_at);
-              return (
-                <article key={order.id} className="rounded-2xl border-2 border-cardline bg-surface p-4 shadow-[0_3px_0_var(--color-cardline)]">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <h3 className="truncate font-display text-lg font-extrabold text-ink">
-                        <Link href={`/orders/${order.id}`} className="hover:text-frog-dark hover:underline">{order.customer_name}</Link>
-                      </h3>
-                      {salesAccountById.get(order.sales_account_id) && (
-                        <span className="mt-1 inline-flex rounded-full bg-grape-tint px-2 py-0.5 font-display text-[10px] font-extrabold text-grape-dark">
-                          {salesAccountById.get(order.sales_account_id)?.name}
-                        </span>
-                      )}
-                      {!order.remitted_at && salesAccounts.length > 1 && (
-                        <select
-                          aria-label={`Seller for ${order.customer_name}`}
-                          className="mt-1 block max-w-full rounded-lg border border-cardline bg-white px-2 py-1 font-display text-xs font-bold text-ink"
-                          value={order.sales_account_id}
-                          disabled={sellerSavingId === order.id}
-                          onChange={(event) => void handleSalesAccountChange(order.id, event.target.value)}
-                        >
-                          {salesAccounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}
-                        </select>
-                      )}
-                      <p className="mt-0.5 truncate text-sm font-bold text-ink-soft">
-                        {order.order_no ?? order.phone_number} · {order.district || order.city || "Location not set"}
-                      </p>
-                    </div>
-                    <div className="shrink-0 text-right">
-                      <p className="font-display text-lg font-extrabold text-ink">
-                        Rs.{" "}
-                        {Number(
-                          isPrepaid(order) ? orderValue(order) : order.total_cod
-                        ).toLocaleString("en-LK")}
-                      </p>
-                      {isPrepaid(order) && (
-                        <p className="text-[11px] font-extrabold text-ink-soft">
-                          {PAYMENT_METHOD_META[paymentMethodOf(order)].emoji}{" "}
-                          {PAYMENT_METHOD_META[paymentMethodOf(order)].short}
-                          {bankPaymentOf(order) && ` · ${BANK_PAYMENT_META[bankPaymentOf(order)!].label}`}
-                        </p>
-                      )}
-                      <p className="text-xs font-bold text-ink-soft">
-                        {new Date(order.created_at).toLocaleDateString("en-LK", { day: "numeric", month: "short" })}
-                      </p>
-                    </div>
-                  </div>
-
-                  {owesRefund(order) && (
-                    <p className="mt-3 rounded-xl bg-flame-tint px-3 py-2 font-display text-xs font-extrabold text-flame-dark">
-                      💸 Refund owed — paid by bank transfer, parcel returned. Rs.{" "}
-                      {orderValue(order).toLocaleString("en-LK")} is still yours to send back.
-                    </p>
-                  )}
-
-                  <div className="mt-3 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-xl bg-cream/55 p-3">
-                    <div className="min-w-0">
-                      <p className="text-xs font-extrabold uppercase tracking-wide text-ink-soft">Courier</p>
-                      {manifest ? (
-                        <>
-                          <Link href={`/orders/${order.id}`} className="block truncate font-mono text-sm font-bold text-ink underline decoration-cardline underline-offset-2 hover:text-frog-dark">{manifest.tracking_id}</Link>
-                          <p className="truncate text-sm font-bold text-ink-soft">
-                            {latestStyle ? `${latestStyle.emoji} ${latest?.checkpoint}` : "Booked with courier"}
-                          </p>
-                          {manifest.courier_branch && <BranchChip branch={manifest.courier_branch} />}
-                        </>
-                      ) : (
-                        <p className="text-sm font-bold text-ink-soft">Not booked yet</p>
-                      )}
-                    </div>
-                    <label className="grid gap-1 text-xs font-extrabold uppercase tracking-wide text-ink-soft">
-                      Status
-                      <select
-                        aria-label={`Status for ${order.customer_name}`}
-                        className={`min-h-11 max-w-[8.5rem] rounded-xl border-0 px-3 py-2 font-display text-sm font-extrabold outline-none focus:ring-2 focus:ring-frog ${STATUS_STYLE[order.order_status]}`}
-                        value={order.order_status}
-                        onChange={(event) => handleStatusChange(order.id, event.target.value as OrderStatus)}
-                      >
-                        <option value="pending">Pending</option>
-                        <option value="booked">Booked</option>
-                        <option value="delivered">Delivered</option>
-                        <option value="returned">Returned</option>
-                        {order.order_status === "cancelled" && <option value="cancelled" disabled>Cancelled</option>}
-                      </select>
-                    </label>
-                  </div>
-
-                  {dupIds.has(order.id) && (
-                    <p className="mt-3 rounded-xl bg-flame-tint px-3 py-2 text-sm font-bold text-flame-dark">⚠️ Possible duplicate order</p>
-                  )}
-                  {order.order_status === "cancelled" && (
-                    <p className="mt-3 rounded-xl bg-[#ece8e1] px-3 py-2 text-sm font-bold text-ink-soft">
-                      🚫 Cancelled{order.cancelled_at ? ` ${fmtDateTime(order.cancelled_at)}` : ""}
-                      {order.cancel_reason ? ` — ${order.cancel_reason}` : ""}
-                    </p>
-                  )}
-                  {order.order_status === "delivered" && (
-                    <p className="mt-2 text-sm font-bold text-ink-soft">{order.remitted_at ? "💵 Courier payout recorded" : "⏳ Awaiting courier payout"}</p>
-                  )}
-
-                  <div className="mt-3">
-                    {order.order_status === "pending" ? (
-                      <Button tone="frog" onClick={() => handleBook(order.id)} disabled={bookingId === order.id} className="min-h-11 w-full">
-                        {bookingId === order.id ? "Booking…" : "🚀 Book with courier"}
-                      </Button>
-                    ) : order.order_status === "returned" ? (
-                      <Button tone="gold" onClick={() => handleRedeliverOffer(order)} className="min-h-11 w-full">
-                        {redeliverSentId === order.id ? "Offer sent ✓" : "💬 Send redelivery offer"}
-                      </Button>
-                    ) : trackable ? (
-                      <details className="group" onToggle={(e) => setTimelineOpen(`${order.id}:main`, e.currentTarget.open)}>
-                        <summary className="btn3d flex min-h-11 cursor-pointer list-none items-center justify-center border-sky-dark bg-sky px-4 py-2 font-display text-sm font-extrabold text-white">
-                          🧭 View delivery timeline <span className="ml-2 group-open:rotate-180" aria-hidden="true">▾</span>
-                        </summary>
-                        <div className="mt-3 rounded-xl border-2 border-cardline bg-cream/35 p-3">
-                          {openTimelines.has(`${order.id}:main`) && <LazyTimeline {...timelineProps} />}
-                        </div>
-                      </details>
-                    ) : (
-                      <Button tone="ghost" onClick={() => handleCopy(order)} className="min-h-11 w-full">
-                        {copiedId === order.id ? "Copied ✓" : "Copy confirmation"}
-                      </Button>
-                    )}
-                  </div>
-
-                  <details className="group mt-3 border-t-2 border-cardline/60 pt-2">
-                    <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between font-display text-sm font-extrabold text-ink">
-                      More order actions <span className="text-ink-soft group-open:rotate-180" aria-hidden="true">▾</span>
-                    </summary>
-                    <div className="grid gap-2 pt-2">
-                      {order.order_status === "returned" && (
-                        <Button tone="sky" onClick={() => handleRebook(order)} disabled={rebookingId === order.id} className="min-h-11 w-full">
-                          {rebookingId === order.id ? "Cloning…" : "🔁 Re-book order"}
-                        </Button>
-                      )}
-                      {trackable && (
-                        <details className="group/timeline rounded-xl border-2 border-cardline bg-cream/35" onToggle={(e) => setTimelineOpen(`${order.id}:more`, e.currentTarget.open)}>
-                          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between px-3 font-display text-sm font-extrabold text-ink">
-                            Tracking &amp; customer alerts <span className="group-open/timeline:rotate-180" aria-hidden="true">▾</span>
-                          </summary>
-                          <div className="border-t border-cardline p-3">
-                            {openTimelines.has(`${order.id}:more`) && <LazyTimeline {...timelineProps} />}
-                          </div>
-                        </details>
-                      )}
-                      {manifest?.pdf_label_url && (
-                        <a href={manifest.pdf_label_url} target="_blank" rel="noreferrer" className="flex min-h-11 items-center justify-center rounded-xl border-2 border-cardline bg-surface px-3 font-display text-sm font-extrabold text-sky-dark">
-                          Download courier label
-                        </a>
-                      )}
-                      {(order.order_status === "pending" || order.order_status === "booked") && (
-                        <Button tone="ghost" onClick={() => setCancelTarget(order)} className="min-h-11 w-full !text-flame-dark">
-                          🚫 Cancel order
-                        </Button>
-                      )}
-                      {order.order_status === "cancelled" && (
-                        <Button tone="ghost" onClick={() => void handleUndoCancel(order)} className="min-h-11 w-full">
-                          ↩ Undo cancel
-                        </Button>
-                      )}
-                      <Button tone="ghost" onClick={() => handleCopy(order)} className="min-h-11 w-full">
-                        {copiedId === order.id ? "Copied ✓" : "Copy confirmation"}
-                      </Button>
-                      <button
-                        onClick={() => handleDelete(order)}
-                        disabled={archiveDisabled}
-                        className="min-h-11 rounded-xl px-3 font-display text-sm font-bold text-flame-dark transition hover:bg-flame-tint disabled:text-ink-soft disabled:opacity-60"
-                      >
-                        {deletingId === order.id ? "Archiving…" : archiveDisabled ? "Archive unavailable for this status" : "🗄 Archive order"}
-                      </button>
-                    </div>
-                  </details>
-                </article>
-              );
-            })}
-          </section>
-          <div className="hidden overflow-x-auto rounded-xl border border-cardline/60 md:block" role="region" aria-label="Orders table" tabIndex={0}>
-            <table className="w-full min-w-[760px] text-left text-sm">
-              <thead>
-                <tr className="border-b-2 border-cardline font-display text-xs font-extrabold uppercase tracking-wide text-ink-soft">
-                  <th className="py-2 pr-3">Customer</th>
-                  <th className="py-2 pr-3">District</th>
-                  <th className="py-2 pr-3">COD</th>
-                  <th className="py-2 pr-3">Status</th>
-                  <th className="py-2 pr-3">Tracking</th>
-                  <th className="py-2">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredOrders.map((order) => {
-                  const manifest = manifests.find((m) => m.order_id === order.id);
-                  const latest = latestByOrder.get(order.id);
-                  const latestStyle = latest ? OUTCOME_STYLE[latest.outcome] : null;
-                  const expanded = expandedId === order.id;
-                  // Expandable when there's a timeline OR any customer alert to
-                  // review/resend, so alert history is never stranded.
-                  const trackable = Boolean(manifest || latest || alertedIds.has(order.id));
-                  return (
-                    <Fragment key={order.id}>
-                      <tr className="border-b border-cardline/60 align-top">
-                        <td className="py-2.5 pr-3">
-                          <Link href={`/orders/${order.id}`} className="font-display font-bold text-ink hover:text-frog-dark hover:underline">
-                            {order.customer_name}
-                          </Link>
-                          <div className="text-xs font-semibold text-ink-soft">
-                            {[order.phone_number, order.phone_2].filter(Boolean).join(" / ")}
-                          </div>
-                          {order.order_no && (
-                            <div className="mt-0.5 font-mono text-[11px] font-bold text-ink-soft">
-                              {order.order_no}
-                            </div>
-                          )}
-                          {salesAccountById.get(order.sales_account_id) && (
-                            <div className="mt-1 inline-block rounded-full bg-grape-tint px-2 py-0.5 font-display text-[10px] font-extrabold text-grape-dark">
-                              {salesAccountById.get(order.sales_account_id)?.name}
-                            </div>
-                          )}
-                          {!order.remitted_at && salesAccounts.length > 1 && (
-                            <select
-                              aria-label={`Seller for ${order.customer_name}`}
-                              className="mt-1 block rounded-lg border border-cardline bg-white px-2 py-1 font-display text-[10px] font-bold text-ink"
-                              value={order.sales_account_id}
-                              disabled={sellerSavingId === order.id}
-                              onChange={(event) => void handleSalesAccountChange(order.id, event.target.value)}
-                            >
-                              {salesAccounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}
-                            </select>
-                          )}
-                          {dupIds.has(order.id) && (
-                            <div
-                              className="mt-1 inline-block rounded-full bg-flame-tint px-2 py-0.5 font-display text-[10px] font-extrabold text-flame-dark"
-                              title="Another live order from this customer was raised within 72h — check it isn't the same parcel."
-                            >
-                              ⚠️ Possible duplicate
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-2.5 pr-3 font-semibold text-ink">{order.district}</td>
-                        <td className="py-2.5 pr-3 font-display font-bold text-ink">
-                          Rs. {isPrepaid(order) ? orderValue(order) : order.total_cod}
-                          {isPrepaid(order) && (
-                            <div className="mt-0.5 font-display text-[10px] font-extrabold text-ink-soft">
-                              {PAYMENT_METHOD_META[paymentMethodOf(order)].emoji}{" "}
-                              {bankPaymentOf(order)
-                                ? `transfer · ${BANK_PAYMENT_META[bankPaymentOf(order)!].label.toLowerCase()}`
-                                : "replacement — no revenue"}
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-2.5 pr-3">
-                          <select
-                            className={
-                              "rounded-full border-0 px-2 py-1 font-display text-xs font-extrabold outline-none " +
-                              STATUS_STYLE[order.order_status]
-                            }
-                            value={order.order_status}
-                            onChange={(e) =>
-                              handleStatusChange(order.id, e.target.value as OrderStatus)
-                            }
-                          >
-                            <option value="pending">pending</option>
-                            <option value="booked">booked</option>
-                            <option value="delivered">delivered</option>
-                            <option value="returned">returned</option>
-                            {order.order_status === "cancelled" && (
-                              <option value="cancelled" disabled>cancelled</option>
-                            )}
-                          </select>
-                          {order.order_status === "cancelled" && (
-                            <div
-                              className="mt-0.5 max-w-[10rem] font-display text-[10px] font-extrabold text-ink-soft"
-                              title={order.cancelled_at ? `Cancelled ${fmtDateTime(order.cancelled_at)}` : undefined}
-                            >
-                              🚫 {order.cancel_reason || "cancelled"}
-                            </div>
-                          )}
-                          {order.order_status === "delivered" && (
-                            <div className="mt-0.5 font-display text-[10px] font-extrabold text-ink-soft">
-                              {order.remitted_at ? "💵 paid out" : "⏳ awaiting payout"}
-                            </div>
-                          )}
-                          {owesRefund(order) && (
-                            <div
-                              className="mt-1 inline-block rounded-full bg-flame-tint px-2 py-0.5 font-display text-[10px] font-extrabold text-flame-dark"
-                              title="This customer paid by bank transfer and the parcel came back — you are holding their money."
-                            >
-                              💸 Refund owed
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-2.5 pr-3">
-                          {manifest ? (
-                            <>
-                              <Link
-                                href={`/orders/${order.id}`}
-                                className="block font-mono text-xs font-bold text-ink underline decoration-cardline underline-offset-2 hover:text-frog-dark"
-                              >
-                                {manifest.tracking_id}
-                              </Link>
-                              {latestStyle && (
-                                <div className="mt-0.5 font-display text-xs font-bold text-ink-soft">
-                                  {latestStyle.emoji} {latest?.checkpoint}
-                                </div>
-                              )}
-                              {manifest.courier_branch && (
-                                <BranchChip branch={manifest.courier_branch} compact />
-                              )}
-                              {manifest.pdf_label_url && (
-                                <a
-                                  href={manifest.pdf_label_url}
-                                  target="_blank"
-                                  className="text-xs font-bold text-sky-dark underline"
-                                >
-                                  Label PDF
-                                </a>
-                              )}
-                            </>
-                          ) : (
-                            <span className="text-ink-soft">—</span>
-                          )}
-                        </td>
-                        <td className="py-2.5">
-                          <div className="flex flex-wrap gap-2">
-                            {order.order_status === "pending" && (
-                              <Button
-                                tone="frog"
-                                onClick={() => handleBook(order.id)}
-                                disabled={bookingId === order.id}
-                                className="!px-3 !py-1.5 !text-xs"
-                              >
-                                {bookingId === order.id ? "Booking…" : "🚀 Book"}
-                              </Button>
-                            )}
-                            {order.order_status === "returned" && (
-                              <>
-                                <Button
-                                  tone="gold"
-                                  onClick={() => handleRedeliverOffer(order)}
-                                  className="!px-3 !py-1.5 !text-xs"
-                                >
-                                  {redeliverSentId === order.id ? "Sent ✓" : "💬 Redeliver offer"}
-                                </Button>
-                                <Button
-                                  tone="sky"
-                                  onClick={() => handleRebook(order)}
-                                  disabled={rebookingId === order.id}
-                                  className="!px-3 !py-1.5 !text-xs"
-                                >
-                                  {rebookingId === order.id ? "Cloning…" : "🔁 Re-book"}
-                                </Button>
-                              </>
-                            )}
-                            {trackable && (
-                              <Button
-                                tone="ghost"
-                                onClick={() => setExpandedId(expanded ? null : order.id)}
-                                className="!px-3 !py-1.5 !text-xs"
-                              >
-                                {expanded ? "Hide timeline ▲" : "🧭 Timeline ▾"}
-                              </Button>
-                            )}
-                            <Button
-                              tone="ghost"
-                              onClick={() => handleCopy(order)}
-                              className="!px-3 !py-1.5 !text-xs"
-                            >
-                              {copiedId === order.id ? "Copied ✓" : "Copy confirm"}
-                            </Button>
-                            {(order.order_status === "pending" || order.order_status === "booked") && (
-                              <button
-                                onClick={() => setCancelTarget(order)}
-                                title="Customer called it off before the parcel left — puts stock back"
-                                className="rounded-xl px-3 py-1.5 font-display text-xs font-bold text-flame-dark transition hover:bg-flame-tint"
-                              >
-                                🚫 Cancel
-                              </button>
-                            )}
-                            {order.order_status === "cancelled" && (
-                              <button
-                                onClick={() => void handleUndoCancel(order)}
-                                className="rounded-xl px-3 py-1.5 font-display text-xs font-bold text-ink-soft transition hover:bg-pond"
-                              >
-                                ↩ Undo cancel
-                              </button>
-                            )}
-                            <button
-                              onClick={() => handleDelete(order)}
-                              disabled={
-                                deletingId === order.id ||
-                                order.order_status === "booked" ||
-                                (order.order_status === "delivered" && !order.remitted_at)
-                              }
-                              title={
-                                order.order_status === "booked"
-                                  ? "Wait until the courier delivers or returns this order"
-                                  : order.order_status === "delivered" && !order.remitted_at
-                                    ? "Record the COD payout before archiving"
-                                    : "Archive order"
-                              }
-                              className="rounded-xl px-3 py-1.5 font-display text-xs font-bold text-ink-soft transition hover:bg-flame-tint hover:text-[#c04545] disabled:opacity-50"
-                            >
-                              {deletingId === order.id ? "Archiving…" : "🗄 Archive"}
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                      {expanded && (
-                        <tr className="border-b border-cardline/60 bg-cream/40">
-                          <td colSpan={6} className="px-4 py-4">
-                            <LazyTimeline
-                              order={order}
-                              manifest={manifest}
-                              version={timelineVersion}
-                              busyKey={alertBusy}
-                              onSend={handleSendAlert}
-                            />
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-          {totalOrders > orders.length && (
-            <div className="mt-4 flex flex-col items-center gap-2 text-center">
-              <p className="text-sm font-bold text-ink-soft">
-                Showing the newest {orders.length} of {totalOrders} orders. Every pending, in-flight and
-                unpaid order is always loaded.
-              </p>
-              <Button tone="ghost" onClick={() => void loadOlderOrders()} disabled={loadingMore}>
-                {loadingMore ? "Loading…" : `Load ${Math.min(PAGE_SIZE, totalOrders - orders.length)} older orders`}
-              </Button>
-            </div>
-          )}
-          </>
-        )}
-      </Card>
-      {cancelTarget && (
+      {bookingPlan && (
+        <BulkBookDialog
+          plan={bookingPlan}
+          onFinished={finishBulkBooking}
+          onPrint={printLabels}
+          onClose={closeBulkBooking}
+        />
+      )}
+      {dialogOrder && dialog?.kind === "timeline" && (
+        <TimelineDialog
+          order={dialogOrder}
+          manifest={manifestByOrder.get(dialogOrder.id)}
+          version={timelineVersion}
+          busyKey={alertBusy}
+          error={error}
+          onSend={(order, kind, alreadySent) => void sendAlert(order, kind, alreadySent)}
+          onClose={closeDialog}
+        />
+      )}
+      {dialogOrder && dialog?.kind === "status" && (
+        <ChoiceDialog
+          title="Change status"
+          subtitle={`${orderRef(dialogOrder)} · ${dialogOrder.customer_name} · ${amountInWords(dialogOrder)}`}
+          note="This moves stock and payout totals. It does not contact the courier or the customer."
+          current={dialogOrder.order_status}
+          confirmLabel="Change status"
+          options={[
+            { value: "pending", label: "Pending", hint: "Still in the shop, stock on the shelf" },
+            { value: "booked", label: "Booked", hint: "With the courier, stock taken off the shelf" },
+            { value: "delivered", label: "Delivered", hint: "Sold, waits for the courier payout" },
+            { value: "returned", label: "Returned", hint: "Came back, stock on the shelf again" },
+          ]}
+          onSave={async (status) => {
+            await sendJson(`/api/orders/${dialogOrder.id}`, "PATCH", { status });
+            setNotice(`${dialogOrder.customer_name} is now ${STATUS_LABEL[status as OrderStatus].toLowerCase()}`);
+            await refresh();
+          }}
+          onClose={closeDialog}
+        />
+      )}
+      {dialogOrder && dialog?.kind === "seller" && (
+        <ChoiceDialog
+          title="Change seller"
+          subtitle={`${orderRef(dialogOrder)} · ${dialogOrder.customer_name}`}
+          current={dialogOrder.sales_account_id}
+          confirmLabel="Change seller"
+          options={salesAccounts.map((account) => ({ value: account.id, label: account.name }))}
+          onSave={async (sellerId) => {
+            const data = await sendJson(`/api/orders/${dialogOrder.id}`, "PATCH", { sales_account_id: sellerId });
+            setOrders((current) => current.map((order) => (order.id === dialogOrder.id ? data.order : order)));
+          }}
+          onClose={closeDialog}
+        />
+      )}
+      {dialogOrder && dialog?.kind === "cancel" && (
         <CancelOrderDialog
-          order={cancelTarget}
-          trackingId={manifests.find((m) => m.order_id === cancelTarget.id)?.tracking_id}
-          courierName={manifests.find((m) => m.order_id === cancelTarget.id)?.courier_name}
-          defaultReason={dupIds.has(cancelTarget.id) ? "Duplicate order" : undefined}
-          onClose={() => setCancelTarget(null)}
+          order={dialogOrder}
+          trackingId={manifestByOrder.get(dialogOrder.id)?.tracking_id}
+          courierName={manifestByOrder.get(dialogOrder.id)?.courier_name}
+          defaultReason={rows.find((r) => r.order.id === dialogOrder.id)?.duplicate ? "Duplicate order" : undefined}
+          onClose={closeDialog}
           onCancelled={() => {
-            setCancelTarget(null);
+            closeDialog();
             void refresh();
           }}
         />
       )}
-    </main>
+      {confirmDialog}
+    </div>
   );
 }
 
-// One order's timeline + alert history, fetched when it is opened (and again
-// whenever the page refreshes while it is open).
-function LazyTimeline({
-  order,
-  manifest,
-  version,
-  busyKey,
-  onSend,
-}: {
-  order: Order;
-  manifest?: ShippingManifest;
-  version: number;
-  busyKey: string | null;
-  onSend: (order: Order, kind: AlertKind, alreadySent: boolean) => void;
-}) {
-  const [data, setData] = useState<{ events: TrackingEvent[]; alerts: CustomerAlert[] } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    const ctrl = new AbortController();
-    fetch(`/api/orders/${order.id}/timeline`, { signal: ctrl.signal })
-      .then(async (res) => {
-        const body = await res.json();
-        if (!res.ok) throw new Error(body.error || "Timeline could not be loaded");
-        setData(body);
-        setError(null);
-      })
-      .catch((err) => {
-        if (!ctrl.signal.aborted) setError(err instanceof Error ? err.message : "Timeline could not be loaded");
-      });
-    return () => ctrl.abort();
-  }, [order.id, version]);
-  if (error && !data) {
-    return <p role="alert" className="text-sm font-bold text-flame-dark">⚠️ {error}</p>;
-  }
-  if (!data) {
-    return <p className="text-sm font-bold text-ink-soft" aria-busy="true">Loading timeline…</p>;
-  }
+function Toast({ role, text, onClose }: { role: "status" | "alert"; text: string; onClose: () => void }) {
   return (
-    <>
-      <Timeline events={data.events} manifest={manifest} />
-      <AlertsPanel order={order} alerts={data.alerts} busyKey={busyKey} onSend={onSend} />
-    </>
+    <div
+      role={role}
+      className={`flex animate-pop items-center gap-2 rounded-2xl border-2 py-1 pl-4 pr-1 font-display text-sm font-bold shadow-xl ${
+        role === "alert" ? "border-danger-line bg-danger-bg text-danger-ink" : "border-cardline bg-surface text-ink"
+      }`}
+    >
+      <p className="min-w-0 flex-1 break-words py-1.5">{text}</p>
+      <button
+        type="button"
+        onClick={onClose}
+        aria-label="Dismiss"
+        className="h-11 w-11 shrink-0 rounded-xl text-base outline-none hover:bg-surface-soft focus-visible:ring-2 focus-visible:ring-frog"
+      >
+        ✕
+      </button>
+    </div>
   );
 }
 
-function Timeline({
-  events,
-  manifest,
+function EmptyState({
+  mood,
+  title,
+  text,
+  children,
 }: {
-  events: TrackingEvent[];
-  manifest?: ShippingManifest;
+  mood: "sleepy" | "thinking";
+  title: string;
+  text: string;
+  children: React.ReactNode;
 }) {
-  // Orders booked before this feature have no events — fall back to the
-  // manifest's single last checkpoint so there's always something to show.
-  const items: TrackingEvent[] =
-    events.length > 0
-      ? events
-      : manifest
-        ? [
-            {
-              id: manifest.id,
-              order_id: manifest.order_id,
-              checkpoint: manifest.last_checkpoint || "Booked with courier",
-              outcome: "booked",
-              created_at: manifest.created_at,
-            },
-          ]
-        : [];
-
-  if (items.length === 0) {
-    return (
-      <p className="font-display text-sm font-bold text-ink-soft">No tracking updates yet.</p>
-    );
-  }
-
   return (
-    <ol className="relative ml-2 border-l-2 border-cardline">
-      {items.map((ev, i) => {
-        const style = OUTCOME_STYLE[ev.outcome] ?? OUTCOME_STYLE.in_transit;
-        const isLast = i === items.length - 1;
-        return (
-          <li key={ev.id} className="relative mb-4 pl-5 last:mb-0">
-            <span
-              className={`absolute -left-[7px] top-1 h-3 w-3 rounded-full ${style.dot} ring-2 ring-white`}
-            />
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-display text-sm font-extrabold text-ink">
-                {style.emoji} {style.label}
-              </span>
-              {isLast && (
-                <span className="rounded-full bg-pond px-2 py-0.5 font-display text-[10px] font-extrabold text-frog-dark">
-                  LATEST
-                </span>
-              )}
-            </div>
-            <p className="font-display text-xs font-semibold text-ink-soft">{ev.checkpoint}</p>
-            <p className="font-display text-[11px] font-bold text-ink-soft">
-              {fmtDateTime(ev.created_at)}
-            </p>
-          </li>
-        );
-      })}
-    </ol>
+    <div className="flex flex-col items-center gap-2 px-4 py-12 text-center">
+      <Froggy mood={mood} size={84} />
+      <h2 className="font-display text-lg font-extrabold text-ink">{title}</h2>
+      <p className="max-w-sm text-sm font-semibold text-ink-soft">{text}</p>
+      <div className="mt-2 flex flex-wrap justify-center gap-2">{children}</div>
+    </div>
   );
 }
 
-function timeAgo(iso: string): string {
-  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
-  if (s < 60) return "just now";
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ago`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h ago`;
-  return `${Math.floor(h / 24)}d ago`;
-}
-
-// Per-order panel showing whether each tracking alert reached the customer, with
-// a manual (re)send button. A kind is shown when it fits the current status or
-// has any send history, so the operator never sees "send delivered" pre-delivery.
-function AlertsPanel({
-  order,
-  alerts,
-  busyKey,
-  onSend,
-}: {
-  order: Order;
-  alerts: CustomerAlert[];
-  busyKey: string | null;
-  onSend: (order: Order, kind: AlertKind, alreadySent: boolean) => void;
-}) {
-  const kinds = (Object.keys(ALERT_LABELS) as AlertKind[]).filter(
-    (k) => ALERT_FOR_STATUS[k] === order.order_status || alerts.some((a) => a.kind === k)
-  );
-  if (kinds.length === 0) return null;
+function ListSkeleton() {
   return (
-    <div className="mt-4 border-t-2 border-cardline/60 pt-3">
-      <h4 className="mb-2 font-display text-xs font-extrabold uppercase tracking-wide text-ink-soft">
-        Customer alerts
-      </h4>
-      <div className="space-y-2">
-        {kinds.map((kind) => {
-          const forKind = alerts
-            .filter((a) => a.kind === kind)
-            .sort((a, b) => b.created_at.localeCompare(a.created_at));
-          const sent = forKind.find((a) => a.status === "sent");
-          const latest = forKind[0];
-          const busy = busyKey === `${order.id}:${kind}`;
-          return (
-            <div key={kind} className="flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="font-display text-sm font-bold text-ink">{ALERT_LABELS[kind]}</div>
-                <div className="font-display text-[11px] font-bold">
-                  {sent ? (
-                    <span className="text-frog-dark">✅ Sent {timeAgo(sent.created_at)}</span>
-                  ) : latest?.status === "failed" ? (
-                    <span className="text-flame-dark">⚠️ Send failed {timeAgo(latest.created_at)}</span>
-                  ) : (
-                    <span className="text-ink-soft">⚪ Not sent yet</span>
-                  )}
-                </div>
-              </div>
-              <Button
-                tone={sent ? "ghost" : "frog"}
-                onClick={() => onSend(order, kind, Boolean(sent))}
-                disabled={busy}
-                className="min-h-11 !px-3 !text-xs sm:min-h-0 sm:!py-1.5"
-              >
-                {busy
-                  ? "Sending…"
-                  : sent
-                    ? "Resend"
-                    : latest?.status === "failed"
-                      ? "Retry"
-                      : "Send now"}
-              </Button>
-            </div>
-          );
-        })}
-      </div>
+    <div className="space-y-2.5 pt-2" aria-busy="true" aria-label="Loading orders">
+      {[0, 1, 2, 3, 4, 5].map((n) => (
+        <div key={n} className="h-32 animate-pulse rounded-2xl bg-track/60 lg:h-16" />
+      ))}
     </div>
   );
 }

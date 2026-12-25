@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type { OrderNote } from "@/lib/order-notes";
+import { useConfirm } from "./confirm-dialog";
 import { Button } from "./ui";
 
 // Notes on one order ("deliver on the 24th", "call before sending"), each with
@@ -27,7 +28,7 @@ export function ReminderBadge({ day, today }: { day: string; today: string }) {
     day < today
       ? "bg-red-600 text-white"
       : day === today
-        ? "bg-flame text-white"
+        ? "bg-flame text-on-bright"
         : "bg-sky-tint text-sky-dark";
   const label = day < today ? `Overdue · ${formatNoteDay(day)}` : day === today ? "Today" : formatNoteDay(day);
   return <span className={`rounded-full px-2 py-0.5 font-display text-xs font-extrabold ${tone}`}>⏰ {label}</span>;
@@ -40,6 +41,7 @@ export function OrderNotesPanel({ orderId }: { orderId: string }) {
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const { confirm, confirmDialog } = useConfirm();
   const today = colomboToday();
 
   const load = useCallback(async () => {
@@ -81,7 +83,7 @@ export function OrderNotesPanel({ orderId }: { orderId: string }) {
   };
 
   const change = async (note: OrderNote, method: "PATCH" | "DELETE", patch?: Record<string, unknown>) => {
-    if (method === "DELETE" && !confirm("Delete this note?")) return;
+    if (method === "DELETE" && !(await confirm({ title: "Delete this note?", confirmLabel: "Delete note", cancelLabel: "Keep note", danger: true }))) return;
     setBusyId(note.id);
     try {
       const res = await fetch(`/api/notes/${note.id}`, {
@@ -104,6 +106,7 @@ export function OrderNotesPanel({ orderId }: { orderId: string }) {
 
   return (
     <div className="space-y-3">
+      {confirmDialog}
       {open.length > 0 && (
         <ul className="space-y-2">
           {open.map((n) => (

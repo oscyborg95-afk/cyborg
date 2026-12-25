@@ -1031,13 +1031,17 @@ export async function listInvoiceBatch(input: {
   /** Print history: invoices already printed, plus batches sent to the printer
    *  but never confirmed, latest print first, any day. */
   printed?: boolean;
+  /** Exactly these orders (still dispatched ones only), any day. Overrides the
+   *  other filters; callers validate and cap the list. */
+  ids?: string[];
 }): Promise<{ orders: Order[]; manifests: ShippingManifest[]; related: DuplicateContextOrder[] }> {
   const limit = input.limit ?? 300;
   let orders: Order[];
   let manifests: ShippingManifest[];
   if (pool) {
     await ensureOrderNoSchema(pool);
-    const ranged = !input.unprinted && !input.printed && Boolean(input.from && input.to);
+    const ranged = !input.ids && !input.unprinted && !input.printed && Boolean(input.from && input.to);
+    const filterParams: unknown[] = input.ids ? [input.ids] : ranged ? [input.from, input.to] : [];
     const { rows } = await pool.query(
       `select ${INVOICE_ORDER_COLUMNS},
               m.id as m_id, m.courier_name as m_courier_name, m.tracking_id as m_tracking_id,
@@ -1046,11 +1050,12 @@ export async function listInvoiceBatch(input: {
          join shipping_manifests m on m.order_id = o.id
         where o.archived_at is null
           ${ranged ? "and o.created_at >= $1 and o.created_at < $2" : ""}
-          ${input.unprinted ? "and o.order_status = 'booked' and o.invoice_printed_at is null" : ""}
-          ${input.printed ? "and (o.invoice_printed_at is not null or (o.invoice_sent_at is not null and o.order_status = 'booked'))" : ""}
+          ${input.ids ? "and o.id = any($1::uuid[])" : ""}
+          ${!input.ids && input.unprinted ? "and o.order_status = 'booked' and o.invoice_printed_at is null" : ""}
+          ${!input.ids && input.printed ? "and (o.invoice_printed_at is not null or (o.invoice_sent_at is not null and o.order_status = 'booked'))" : ""}
         order by ${input.printed ? "coalesce(o.invoice_printed_at, o.invoice_sent_at) desc, o.created_at" : "o.created_at"} desc
-        limit ${ranged ? "$3" : "$1"}`,
-      ranged ? [input.from, input.to, limit] : [limit]
+        limit $${filterParams.length + 1}`,
+      [...filterParams, limit]
     );
     orders = [];
     manifests = [];
@@ -1071,11 +1076,14 @@ export async function listInvoiceBatch(input: {
     const fromT = input.from ? new Date(input.from).getTime() : -Infinity;
     const toT = input.to ? new Date(input.to).getTime() : Infinity;
     const shipped = new Set([...memManifests.values()].map((m) => m.order_id));
+    const picked = input.ids ? new Set(input.ids) : null;
     orders = [...memOrders.values()]
       .filter((o) => !o.archived_at)
       .filter((o) => shipped.has(o.id))
       .filter((o) =>
-        input.printed
+        picked
+          ? picked.has(o.id)
+          : input.printed
           ? Boolean(o.invoice_printed_at || (o.invoice_sent_at && o.order_status === "booked"))
           : input.unprinted
             ? o.order_status === "booked" && !o.invoice_printed_at

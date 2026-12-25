@@ -13,11 +13,11 @@ import {
 type Tone = "frog" | "sky" | "grape" | "flame" | "gold" | "ghost";
 
 const TONE_CLASS: Record<Tone, string> = {
-  frog: "bg-frog border-frog-dark text-white",
-  sky: "bg-sky border-sky-dark text-white",
-  grape: "bg-grape border-grape-dark text-white",
-  flame: "bg-flame border-flame-dark text-white",
-  gold: "bg-gold border-gold-dark text-ink",
+  frog: "bg-frog border-frog-edge text-on-bright",
+  sky: "bg-sky border-sky-edge text-on-bright",
+  grape: "bg-grape border-grape-edge text-on-bright",
+  flame: "bg-flame border-flame-edge text-on-bright",
+  gold: "bg-gold border-gold-edge text-on-bright",
   ghost: "bg-surface border-cardline text-ink",
 };
 
@@ -225,7 +225,7 @@ export function ActivityChart({
           className="absolute inset-x-0 z-0 border-t-2 border-dashed border-gold"
           style={{ bottom: 26 + Math.round((goal / max) * height), transition: "bottom 0.8s" }}
         >
-          <span className="absolute -top-4 right-0 font-display text-[10px] font-extrabold text-gold-dark">
+          <span className="absolute -top-4 right-0 font-display text-xs font-extrabold text-gold-dark">
             🎯 goal {goal}
           </span>
         </div>
@@ -243,7 +243,7 @@ export function ActivityChart({
                   {/* dispatched */}
                   <div className="flex w-1/2 max-w-4 flex-col items-center justify-end">
                     {d.dispatched > 0 && grown && (
-                      <span className="font-display text-[10px] font-extrabold leading-none text-frog-dark">
+                      <span className="font-display text-xs font-extrabold leading-none text-frog-dark">
                         {d.dispatched}
                       </span>
                     )}
@@ -274,7 +274,7 @@ export function ActivityChart({
                 </div>
                 <span
                   className={
-                    "font-display text-[10px] font-extrabold " +
+                    "font-display text-xs font-extrabold " +
                     (isToday ? "rounded-md bg-gold/25 px-1 text-gold-dark" : "text-ink-soft")
                   }
                 >
@@ -286,7 +286,7 @@ export function ActivityChart({
           })}
         </div>
       </div>
-      <div className="mt-2 flex justify-center gap-4 font-display text-[11px] font-bold text-ink-soft">
+      <div className="mt-2 flex justify-center gap-4 font-display text-xs font-bold text-ink-soft">
         <span>
           <span className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-frog align-middle" />
           Dispatched

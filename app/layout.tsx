@@ -85,10 +85,10 @@ export default async function RootLayout({
         <ServiceWorkerRegistration />
         <header className="z-20 flex min-h-[3.75rem] min-w-0 shrink-0 items-center justify-between gap-2 border-b-2 border-cardline bg-surface/95 px-3 pb-2 pt-[calc(.5rem+env(safe-area-inset-top))] sm:px-4">
           {/* Left: Brand Identity & Level Badge */}
-          <div className="flex min-w-0 shrink-0 items-center gap-2.5">
+          <div className="flex min-w-0 shrink-0 items-center gap-2.5 lg:min-w-[5.5rem] lg:shrink">
             <Link
               href="/"
-              className="flex items-center gap-2 rounded-xl transition hover:opacity-90 focus-visible:outline-2 focus-visible:outline-frog"
+              className="flex min-w-0 items-center gap-2 rounded-xl transition hover:opacity-90 focus-visible:outline-2 focus-visible:outline-frog"
             >
               <Froggy mood="happy" size={36} bob={false} />
               <span className="hidden max-w-[8.5rem] truncate font-display text-base font-extrabold tracking-tight text-frog-dark min-[360px]:block sm:max-w-none sm:text-lg">
@@ -104,7 +104,7 @@ export default async function RootLayout({
           <NavTabs />
 
           {/* Right Utility Cluster */}
-          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2 lg:shrink-0">
             <GlobalSearch />
             <div className="hidden md:block xl:hidden">
               <LevelBadge />
