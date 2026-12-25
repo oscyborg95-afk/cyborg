@@ -22,9 +22,12 @@ import {
   shownAmount,
   type OrderRow,
 } from "./order-format";
+import type { SelfOutcome } from "./self-delivery";
 
 export interface OrderActions {
   book: (order: Order) => void;
+  selfDeliver: (order: Order) => void;
+  settle: (order: Order, outcome: SelfOutcome) => void;
   offerRedelivery: (order: Order) => void;
   timeline: (order: Order) => void;
   changeStatus: (order: Order) => void;
@@ -120,8 +123,8 @@ function BranchTag({ name }: { name: string }) {
   );
 }
 
-const payoutText = (order: Order) =>
-  order.order_status !== "delivered" ? null : order.remitted_at ? "💵 Paid out" : "⏳ Awaiting payout";
+const payoutText = ({ order, selfDelivery }: OrderRow) =>
+  order.order_status !== "delivered" ? null : selfDelivery ? (isPrepaid(order) ? null : "💵 Cash received") : order.remitted_at ? "💵 Paid out" : "⏳ Awaiting payout";
 
 const cancelText = (order: Order) => (order.order_status === "cancelled" ? `🚫 ${order.cancel_reason || "No reason given"}` : null);
 const cancelTitle = (order: Order) => (order.cancelled_at ? `Cancelled ${fmtDateTime(order.cancelled_at)}` : undefined);
@@ -146,10 +149,29 @@ const place = (order: Order) =>
 
 const phones = (order: Order) => [order.phone_number, order.phone_2].filter(Boolean).join(" / ");
 
-function menuItems(row: OrderRow, actions: OrderActions, manySellers: boolean): ActionItem[] {
+function menuItems(row: OrderRow, actions: OrderActions, manySellers: boolean, bookingLocked: boolean): ActionItem[] {
   const { order, manifest, trackable } = row;
   const status = order.order_status;
   const items: ActionItem[] = [{ key: "open", icon: "📄", label: "Open order", href: `/orders/${order.id}` }];
+  if (status === "pending" && row.ownAccount) {
+    items.push({
+      key: "self",
+      icon: "🛵",
+      label: "Deliver myself",
+      hint: "Makes a label, nothing goes to the courier",
+      disabled: bookingLocked,
+      onSelect: () => actions.selfDeliver(order),
+    });
+  }
+  if (status === "booked" && row.selfDelivery) {
+    items.push({
+      key: "refused",
+      icon: "↩️",
+      label: "Returned",
+      hint: "The customer didn’t take it",
+      onSelect: () => actions.settle(order, "returned"),
+    });
+  }
   if (trackable) {
     items.push({ key: "timeline", icon: "🧭", label: "Timeline & customer alerts", onSelect: () => actions.timeline(order) });
   }
@@ -226,6 +248,9 @@ function MainAction({ row, actions, busy, bookingLocked }: { row: OrderRow } & P
     </button>
   );
   if (order.order_status === "pending") return button("book", "🚀", "Book", "Book with the courier:", actions.book, bookingLocked);
+  if (order.order_status === "booked" && row.selfDelivery) {
+    return button("book", "✅", "Delivered", "Mark as delivered by you:", (o) => actions.settle(o, "delivered"));
+  }
   if (order.order_status === "returned") {
     // Two short lines on phones, so the waybill beside it keeps its room.
     const label = (
@@ -239,12 +264,12 @@ function MainAction({ row, actions, busy, bookingLocked }: { row: OrderRow } & P
   return row.trackable ? button("plain", "🧭", "Timeline", "Timeline for", actions.timeline) : null;
 }
 
-function RowMenu({ row, actions, manySellers }: { row: OrderRow } & Pick<ListProps, "actions" | "manySellers">) {
+function RowMenu({ row, actions, manySellers, bookingLocked }: { row: OrderRow } & Pick<ListProps, "actions" | "manySellers" | "bookingLocked">) {
   return (
     <ActionMenu
       label={`More actions for ${row.order.customer_name}`}
       title={`${row.order.customer_name} · ${orderRef(row.order)}`}
-      items={menuItems(row, actions, manySellers)}
+      items={menuItems(row, actions, manySellers, bookingLocked)}
       className="h-11 w-11 lg:h-10 lg:w-10"
     />
   );
@@ -259,7 +284,7 @@ export function OrderCards({ rows, selected, onToggle, manySellers, ...rest }: L
         const { order, manifest } = row;
         const ticked = selected.has(order.id);
         const payment = paymentText(order);
-        const payout = payoutText(order);
+        const payout = payoutText(row);
         const cancelled = cancelText(order);
         const refund = owesRefund(order);
         // One short note fits beside the date; anything more gets the flag line.
@@ -344,7 +369,7 @@ export function OrderCards({ rows, selected, onToggle, manySellers, ...rest }: L
                 )}
               </div>
               <MainAction row={row} {...rest} />
-              <RowMenu row={row} actions={rest.actions} manySellers={manySellers} />
+              <RowMenu row={row} actions={rest.actions} manySellers={manySellers} bookingLocked={rest.bookingLocked} />
             </div>
           </li>
         );
@@ -387,7 +412,7 @@ export function OrderTable({ rows, selected, onToggle, onSelectAll, manySellers,
           {rows.map((row) => {
             const { order, manifest } = row;
             const ticked = selected.has(order.id);
-            const note = cancelText(order) ?? payoutText(order);
+            const note = cancelText(order) ?? payoutText(row);
             return (
               <tr
                 key={order.id}
@@ -467,7 +492,7 @@ export function OrderTable({ rows, selected, onToggle, onSelectAll, manySellers,
                 <td className="py-1.5 pr-3">
                   <div className="flex items-center justify-end gap-2">
                     <MainAction row={row} {...rest} />
-                    <RowMenu row={row} actions={rest.actions} manySellers={manySellers} />
+                    <RowMenu row={row} actions={rest.actions} manySellers={manySellers} bookingLocked={rest.bookingLocked} />
                   </div>
                 </td>
               </tr>

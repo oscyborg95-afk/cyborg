@@ -10,10 +10,12 @@ export function SelectionBar({
   cod,
   bookable,
   bookSkipped,
+  selfDeliverable,
   print,
   bookDisabled,
   onClear,
   onBook,
+  onSelfDeliver,
   onPrint,
 }: {
   count: number;
@@ -21,10 +23,13 @@ export function SelectionBar({
   cod: string;
   bookable: number;
   bookSkipped: SkippedGroup[];
+  /** How many of them the owner may deliver personally. */
+  selfDeliverable: number;
   print: PrintPlan;
   bookDisabled: boolean;
   onClear: () => void;
   onBook: () => void;
+  onSelfDeliver: () => void;
   onPrint: () => void;
 }) {
   const [showWhy, setShowWhy] = useState(false);
@@ -75,7 +80,7 @@ export function SelectionBar({
         >
           Clear
         </button>
-        <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto">
+        <div className={`grid w-full gap-2 sm:flex sm:w-auto ${selfDeliverable > 0 ? "grid-cols-3" : "grid-cols-2"}`}>
           <Button
             tone={bookable > 0 ? "frog" : "ghost"}
             onClick={onBook}
@@ -84,13 +89,28 @@ export function SelectionBar({
           >
             🚀 Book {bookable}
           </Button>
+          {selfDeliverable > 0 && (
+            <Button
+              tone="ghost"
+              onClick={onSelfDeliver}
+              disabled={bookDisabled}
+              aria-label={`Deliver ${selfDeliverable} myself`}
+              className="min-h-12 whitespace-nowrap !px-2 text-sm sm:!px-4"
+            >
+              🛵 <span className="sm:hidden">Myself {selfDeliverable}</span>
+              <span className="hidden sm:inline">Deliver {selfDeliverable} myself</span>
+            </Button>
+          )}
           <Button
             tone={bookable > 0 || print.ids.length === 0 ? "ghost" : "frog"}
             onClick={onPrint}
             disabled={print.ids.length === 0 || tooMany}
             className="min-h-12 whitespace-nowrap !px-3 text-sm sm:!px-5"
           >
-            🖨️ Print {print.ids.length} label{print.ids.length === 1 ? "" : "s"}
+            <span>🖨️ Print {print.ids.length}</span>
+            <span className={selfDeliverable > 0 ? "hidden sm:inline" : undefined}>
+              label{print.ids.length === 1 ? "" : "s"}
+            </span>
           </Button>
         </div>
       </div>

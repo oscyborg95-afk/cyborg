@@ -14,6 +14,10 @@ export interface OrderRow {
   /** Has a timeline or a customer alert worth opening. */
   trackable: boolean;
   duplicate: boolean;
+  /** The owner drops this parcel off; the courier has never heard of it. */
+  selfDelivery: boolean;
+  /** Sold on the owner's own account, so "Deliver myself" is allowed. */
+  ownAccount: boolean;
   /** Only set when the business sells for more than one account. */
   sellerName?: string;
 }
@@ -101,7 +105,7 @@ export const amountInWords = (order: Order) =>
 
 /** Why this order cannot be archived right now, or null when it can. */
 export function archiveBlockedReason(order: Order): string | null {
-  if (order.order_status === "booked") return "Wait until the courier delivers or returns this order";
+  if (order.order_status === "booked") return "Wait until this order is delivered or returned";
   if (order.order_status === "delivered" && !order.remitted_at) return "Record the COD payout before archiving";
   return null;
 }

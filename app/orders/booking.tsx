@@ -42,6 +42,17 @@ export async function requestBooking(orderId: string): Promise<BookingAnswer> {
   return data as BookingAnswer;
 }
 
+/** Who takes the parcel: the courier, or the owner ("Deliver myself"). */
+export type BookingMode = "courier" | "self";
+
+/** Our own waybill only. A failure leaves nothing with the courier to check. */
+export async function requestSelfDelivery(orderId: string): Promise<BookingAnswer> {
+  const res = await fetch(`/api/orders/${orderId}/self-deliver`, { method: "POST" });
+  const data = (await res.json().catch(() => null)) as (Partial<BookingAnswer> & { error?: string }) | null;
+  if (!res.ok || !data?.manifest) throw new Error(data?.error || `That didn’t work (${res.status}).`);
+  return data as BookingAnswer;
+}
+
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 function DuplicateList({ matches, batchIds }: { matches: DuplicateMatch[]; batchIds?: ReadonlySet<string> }) {
@@ -119,11 +130,13 @@ function PrepaidBadge({ order }: { order: Order }) {
 type Phase = "review" | "running" | "done";
 
 export function BulkBookDialog({
+  mode,
   plan,
   onFinished,
   onPrint,
   onClose,
 }: {
+  mode: BookingMode;
   /** Frozen when the dialog opens; the list behind it may refresh. */
   plan: BulkBookingPlan;
   /** Called once when the run ends, before the operator closes the dialog. */
@@ -132,6 +145,7 @@ export function BulkBookDialog({
   onClose: () => void;
 }) {
   const id = useId();
+  const self = mode === "self";
   const candidates: Order[] = [...plan.clear, ...plan.flagged.map((f) => f.order)];
   const [ticked, setTicked] = useState<ReadonlySet<string>>(() => new Set(plan.clear.map((o) => o.id)));
   const [phase, setPhase] = useState<Phase>("review");
@@ -179,7 +193,7 @@ export function BulkBookDialog({
     setPhase("running");
     const outcome = await runBookings(
       chosen.map((o) => o.id),
-      requestBooking,
+      self ? requestSelfDelivery : requestBooking,
       {
         shouldStop: () => stopRef.current,
         onStart: setCurrentId,
@@ -202,8 +216,8 @@ export function BulkBookDialog({
           <>
             <p className="mb-3 font-display text-sm font-extrabold text-ink" aria-live="polite">
               {chosen.length === 0
-                ? "Tick at least one order to book."
-                : `${plural(chosen.length, "parcel")} · courier collects ${rs(sumCod(chosen))}`}
+                ? "Tick at least one order."
+                : `${plural(chosen.length, "parcel")} · ${self ? "you collect" : "courier collects"} ${rs(sumCod(chosen))}`}
               {freeCount > 0 && (
                 <span className="block text-xs font-bold text-flame-dark">
                   {freeCount === 1 ? "1 is" : `${freeCount} are`} prepaid or a replacement: nothing to collect
@@ -215,21 +229,23 @@ export function BulkBookDialog({
                 Cancel
               </Button>
               <Button tone="frog" onClick={() => void start()} disabled={chosen.length === 0} className="min-h-11">
-                🚀 Book {chosen.length || ""}
+                {self ? `🛵 Deliver ${chosen.length || ""} myself` : `🚀 Book ${chosen.length || ""}`}
               </Button>
             </div>
           </>
         }
       >
         <h2 id={`${id}-title`} className="font-display text-xl font-extrabold leading-tight text-ink">
-          Book with the courier
+          {self ? "Deliver these yourself" : "Book with the courier"}
         </h2>
         <p className="mt-1 text-sm font-semibold text-ink-soft">
-          Each one is a real parcel request. They go out one at a time, and stop if one fails.
+          {self
+            ? "Each one gets your own waybill and a label to print. Nothing is sent to the courier."
+            : "Each one is a real parcel request. They go out one at a time, and stop if one fails."}
         </p>
         {plan.skipped.length > 0 && (
           <p className="mt-3 rounded-xl bg-surface-soft px-3 py-2 text-sm font-semibold text-ink">
-            Left out, only pending orders can be booked: {describeSkipped(plan.skipped)}.
+            Left out{self ? "" : ", only pending orders can be booked"}: {describeSkipped(plan.skipped)}.
           </p>
         )}
         {plan.clear.length > 0 && (
@@ -326,10 +342,10 @@ export function BulkBookDialog({
           className="outline-none font-display text-xl font-extrabold leading-tight text-ink"
         >
           {phase === "running"
-            ? `Booking ${Math.min(doneCount + 1, chosen.length)} of ${chosen.length}`
+            ? `${self ? "Preparing" : "Booking"} ${Math.min(doneCount + 1, chosen.length)} of ${chosen.length}`
             : allBooked
-              ? `${plural(bookedIds.length, "parcel")} booked`
-              : `Stopped: ${bookedIds.length} of ${chosen.length} booked`}
+              ? `${plural(bookedIds.length, "parcel")} ${self ? "ready for you to deliver" : "booked"}`
+              : `Stopped: ${bookedIds.length} of ${chosen.length} ${self ? "ready" : "booked"}`}
         </h2>
       </div>
       <p className="sr-only" role="status">
@@ -346,13 +362,13 @@ export function BulkBookDialog({
       {result?.failed && (
         <div role="alert" className="mt-3 rounded-2xl border-2 border-danger-line bg-danger-bg p-3 text-sm font-semibold text-ink">
           <p className="font-display text-base font-extrabold text-danger-ink">
-            {failedOrder ? `${orderRef(failedOrder)} · ${failedOrder.customer_name}` : "One order"} may not be booked
+            {failedOrder ? `${orderRef(failedOrder)} · ${failedOrder.customer_name}` : "One order"} {self ? "was not changed" : "may not be booked"}
           </p>
           <p className="mt-1 break-words">{result.failed.message}</p>
-          <p className="mt-2 font-bold">
+          {!self && <p className="mt-2 font-bold">
             The courier may still have received it. Check the courier portal for{" "}
             {failedOrder ? orderRef(failedOrder) : "this order"} before you book it again.
-          </p>
+          </p>}
         </div>
       )}
       <ul className="mt-4 divide-y-2 divide-cardline/60">
@@ -371,13 +387,13 @@ export function BulkBookDialog({
               <span className="shrink-0 text-right font-display text-xs font-extrabold">
                 {answer ? (
                   <span className="text-frog-dark">
-                    ✅ {answer.reused ? "Already booked" : "Booked"}
+                    ✅ {answer.reused ? "Already done" : self ? "Ready" : "Booked"}
                     <span className="block font-mono text-ink-soft">{answer.manifest.tracking_id}</span>
                   </span>
                 ) : failed ? (
                   <span className="text-danger-ink">❌ Failed</span>
                 ) : currentId === order.id ? (
-                  <span className="text-sky-dark">🚀 Booking…</span>
+                  <span className="text-sky-dark">{self ? "🛵 Preparing…" : "🚀 Booking…"}</span>
                 ) : (
                   <span className="text-ink-soft">{phase === "done" ? "Not attempted" : "Waiting"}</span>
                 )}

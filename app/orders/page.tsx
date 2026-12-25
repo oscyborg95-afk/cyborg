@@ -16,6 +16,7 @@ import {
   type BulkBookingPlan,
 } from "@/lib/order-list";
 import { isPrepaid } from "@/lib/payments";
+import { isSelfDelivery } from "@/lib/self-delivery";
 import { phoneToChatId } from "@/lib/phone";
 import { duplicateOrderIds, findDuplicates } from "@/lib/risk";
 import { makeTemplates } from "@/lib/templates";
@@ -39,7 +40,14 @@ import { openGlobalSearch } from "../components/global-search";
 import { ManualOrderForm } from "../components/manual-order-form";
 import { Button } from "../components/ui";
 import { useIsDesktop } from "../components/use-is-desktop";
-import { BookingWarning, BulkBookDialog, requestBooking, type BookingAnswer } from "./booking";
+import {
+  BookingWarning,
+  BulkBookDialog,
+  requestBooking,
+  requestSelfDelivery,
+  type BookingAnswer,
+  type BookingMode,
+} from "./booking";
 import { ChoiceDialog } from "./choice-dialog";
 import {
   FiltersPanel,
@@ -53,6 +61,7 @@ import {
 import { ALERT_LABELS, STATUS_LABEL, amountInWords, codParts, orderRef, rs, sumCod, type OrderRow } from "./order-format";
 import { OrderCards, OrderTable, SelectAll, type OrderActions } from "./order-list";
 import { SelectionBar } from "./selection-bar";
+import { settlePrompt, settleSelfDelivery, type SelfOutcome } from "./self-delivery";
 import { TimelineDialog } from "./timeline";
 
 // Every order at a glance, and the work on it: book, print, deal with returns.
@@ -118,7 +127,7 @@ export default function OrdersPage() {
   const [busy, setBusy] = useState<ReadonlyMap<string, string>>(new Map());
 
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [bookingPlan, setBookingPlan] = useState<BulkBookingPlan | null>(null);
+  const [bookingPlan, setBookingPlan] = useState<{ mode: BookingMode; plan: BulkBookingPlan } | null>(null);
   // One booking request at a time across the page. The ref blocks a second tap
   // before React has re-rendered the buttons as disabled.
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -225,6 +234,9 @@ export default function OrdersPage() {
   const manifestByOrder = useMemo(() => new Map(manifests.map((m) => [m.order_id, m])), [manifests]);
   const orderById = useMemo(() => new Map(orders.map((o) => [o.id, o])), [orders]);
 
+  // Other sellers are paid from courier invoices, so only own orders qualify.
+  const ownAccountId = salesAccounts.find((account) => account.is_default)?.id;
+
   const rows = useMemo<OrderRow[]>(() => {
     const latestByOrder = new Map(latestEvents.map((e) => [e.order_id, e]));
     const sellerById = new Map(salesAccounts.map((account) => [account.id, account.name]));
@@ -241,16 +253,20 @@ export default function OrdersPage() {
         // Also when only alerts exist, so alert history is never stranded.
         trackable: Boolean(manifest || latest || alertedIds.has(order.id)),
         duplicate: duplicates.has(order.id),
+        selfDelivery: isSelfDelivery(manifest),
+        ownAccount: order.sales_account_id === ownAccountId,
         sellerName: salesAccounts.length > 1 ? sellerById.get(order.sales_account_id) : undefined,
       };
     });
-  }, [orders, manifestByOrder, latestEvents, alertedIds, salesAccounts]);
+  }, [orders, manifestByOrder, latestEvents, alertedIds, salesAccounts, ownAccountId]);
 
   const shownRows = useMemo(
     () =>
-      rows.filter(({ order, manifest, branch }) => {
+      rows.filter(({ order, manifest, branch, selfDelivery }) => {
         if (statusFilter === "unremitted") {
           if (order.order_status !== "delivered" || order.remitted_at) return false;
+        } else if (statusFilter === "mine") {
+          if (order.order_status !== "booked" || !selfDelivery) return false;
         } else if (statusFilter !== "all" && order.order_status !== statusFilter) return false;
         if (filters.seller !== "all" && order.sales_account_id !== filters.seller) return false;
         if (filters.branch !== "all" && branch !== filters.branch) return false;
@@ -269,17 +285,25 @@ export default function OrdersPage() {
   const tickedOrders = shownOrders.filter((o) => ticked.has(o.id));
   const printPlan = planPrint(shownOrders, ticked, manifestByOrder);
   const bookPlan = useMemo(() => planBulkBooking(orders, ticked, failedBookings), [orders, ticked, failedBookings]);
+  const selfPlan = useMemo(
+    () =>
+      planBulkBooking(orders, ticked, failedBookings, (order) =>
+        order.sales_account_id === ownAccountId ? null : "for another seller"
+      ),
+    [orders, ticked, failedBookings, ownAccountId]
+  );
 
   const counts = useMemo(() => {
     const out: Record<StatusFilter, number> = {
-      all: orders.length, pending: 0, booked: 0, delivered: 0, returned: 0, cancelled: 0, unremitted: 0,
+      all: orders.length, pending: 0, booked: 0, delivered: 0, returned: 0, cancelled: 0, unremitted: 0, mine: 0,
     };
-    for (const order of orders) {
+    for (const { order, selfDelivery } of rows) {
       out[order.order_status]++;
+      if (order.order_status === "booked" && selfDelivery) out.mine++;
       if (order.order_status === "delivered" && !order.remitted_at) out.unremitted++;
     }
     return out;
-  }, [orders]);
+  }, [orders, rows]);
 
   // Branches that currently hold at least one of the loaded orders, busiest first.
   const branchCounts = useMemo(() => {
@@ -329,7 +353,8 @@ export default function OrdersPage() {
     }
   }
 
-  async function bookOne(order: Order) {
+  async function bookOne(order: Order, mode: BookingMode) {
+    const self = mode === "self";
     if (bookingRef.current) return;
     bookingRef.current = true;
     try {
@@ -340,22 +365,30 @@ export default function OrdersPage() {
         const ok = await confirm({
           title: duplicates.length > 0 ? "Possible duplicate order" : "Check the courier portal first",
           message: <BookingWarning order={order} duplicates={duplicates} failedBefore={failedBefore} />,
-          confirmLabel: "Book anyway",
-          cancelLabel: "Don’t book",
+          confirmLabel: self ? "Deliver myself" : "Book anyway",
+          cancelLabel: self ? "Go back" : "Don’t book",
           danger: true,
         });
         if (!ok) return;
       }
       setBookingLocked(true);
-      setOrderBusy(order.id, "Booking…");
+      setOrderBusy(order.id, self ? "Preparing…" : "Booking…");
       setError(null);
       try {
-        const { manifest } = await requestBooking(order.id);
+        const { manifest } = await (self ? requestSelfDelivery : requestBooking)(order.id);
         setFailedBookings((prev) => new Set([...prev].filter((id) => id !== order.id)));
         if (manifest.pdf_label_url) window.open(manifest.pdf_label_url, "_blank");
-        setNotice(`📦 ${order.customer_name} is booked · ${manifest.tracking_id}`);
+        setNotice(
+          self
+            ? `🛵 ${order.customer_name} is in My deliveries · ${manifest.tracking_id}. Tick it to print the label.`
+            : `📦 ${order.customer_name} is booked · ${manifest.tracking_id}`
+        );
         await refresh();
       } catch (err) {
+        if (self) {
+          setError(`${orderRef(order)}: ${errorText(err, "Could not set it to own delivery")}`);
+          return;
+        }
         setFailedBookings((prev) => new Set(prev).add(order.id));
         setError(
           `${orderRef(order)} booking failed: ${errorText(err, "Booking failed").replace(/[.\s]*$/, ".")} ` +
@@ -367,6 +400,20 @@ export default function OrdersPage() {
       bookingRef.current = false;
       setBookingLocked(false);
     }
+  }
+
+  // A parcel the owner dropped off, or brought back.
+  async function settle(order: Order, outcome: SelfOutcome) {
+    if (!(await confirm(settlePrompt(order, outcome)))) return;
+    await runFor(order, "Saving…", "Could not update the order", async () => {
+      await settleSelfDelivery(order.id, outcome);
+      setNotice(
+        outcome === "delivered"
+          ? `✅ Delivered to ${order.customer_name}${isPrepaid(order) ? "" : ` · ${rs(order.total_cod)} received`}`
+          : `↩️ ${order.customer_name}’s order is back in stock`
+      );
+      await refresh();
+    });
   }
 
   // Manually (re)send a tracking alert to the customer. Confirms first if it has
@@ -412,9 +459,11 @@ export default function OrdersPage() {
   }
 
   async function copyConfirmation(order: Order) {
+    const manifest = manifestByOrder.get(order.id);
     const text = makeTemplates(msgTemplates, businessName).shippedConfirmation(
       order.total_cod,
-      manifestByOrder.get(order.id)?.tracking_id,
+      // Our own waybill means nothing on the courier's tracking page.
+      isSelfDelivery(manifest) ? undefined : manifest?.tracking_id,
       isPrepaid(order)
     );
     try {
@@ -478,7 +527,9 @@ export default function OrdersPage() {
 
   const openFor = (kind: OpenDialog["kind"]) => (order: Order) => setDialog({ kind, orderId: order.id });
   const actions: OrderActions = {
-    book: (order) => void bookOne(order),
+    book: (order) => void bookOne(order, "courier"),
+    selfDeliver: (order) => void bookOne(order, "self"),
+    settle: (order, outcome) => void settle(order, outcome),
     offerRedelivery: (order) => void offerRedelivery(order),
     timeline: openFor("timeline"),
     changeStatus: openFor("status"),
@@ -499,11 +550,11 @@ export default function OrdersPage() {
       return next;
     });
 
-  const openBulkBooking = () => {
+  const openBulkBooking = (mode: BookingMode) => {
     if (bookingRef.current) return;
     bookingRef.current = true;
     setBookingLocked(true);
-    setBookingPlan(bookPlan);
+    setBookingPlan({ mode, plan: mode === "self" ? selfPlan : bookPlan });
   };
   const closeBulkBooking = () => {
     bookingRef.current = false;
@@ -519,7 +570,7 @@ export default function OrdersPage() {
     setFailedBookings((prev) => {
       const next = new Set(prev);
       for (const { id } of result.booked) next.delete(id);
-      if (failed) next.add(failed.id);
+      if (failed && bookingPlan?.mode !== "self") next.add(failed.id);
       return next;
     });
     // Only what never went out stays ticked, so carrying on is one tap.
@@ -540,6 +591,7 @@ export default function OrdersPage() {
   // --- Render ----------------------------------------------------------------
 
   const dialogOrder = dialog ? orderById.get(dialog.orderId) : undefined;
+  const dialogSelf = dialogOrder ? isSelfDelivery(manifestByOrder.get(dialogOrder.id)) : false;
   const closeDialog = () => setDialog(null);
   const pageMenu: ActionItem[] = [
     {
@@ -776,11 +828,13 @@ export default function OrdersPage() {
           cod={codParts(tickedOrders).join(" · ")}
           bookable={bookPlan.clear.length + bookPlan.flagged.length}
           bookSkipped={bookPlan.skipped}
+          selfDeliverable={selfPlan.clear.length + selfPlan.flagged.length}
           print={printPlan}
           // Stays enabled under the review, so closing it can hand the focus back.
           bookDisabled={bookingLocked && !bookingPlan}
           onClear={() => setSelected(new Set())}
-          onBook={openBulkBooking}
+          onBook={() => openBulkBooking("courier")}
+          onSelfDeliver={() => openBulkBooking("self")}
           onPrint={() => printLabels(printPlan.ids)}
         />
       )}
@@ -798,7 +852,8 @@ export default function OrdersPage() {
 
       {bookingPlan && (
         <BulkBookDialog
-          plan={bookingPlan}
+          mode={bookingPlan.mode}
+          plan={bookingPlan.plan}
           onFinished={finishBulkBooking}
           onPrint={printLabels}
           onClose={closeBulkBooking}
@@ -823,9 +878,23 @@ export default function OrdersPage() {
           current={dialogOrder.order_status}
           confirmLabel="Change status"
           options={[
-            { value: "pending", label: "Pending", hint: "Still in the shop, stock on the shelf" },
-            { value: "booked", label: "Booked", hint: "With the courier, stock taken off the shelf" },
-            { value: "delivered", label: "Delivered", hint: "Sold, waits for the courier payout" },
+            {
+              value: "pending",
+              label: "Pending",
+              hint: dialogSelf
+                ? "Drops your own waybill, so it can go by courier. Throw the old label away"
+                : "Still in the shop, stock on the shelf",
+            },
+            {
+              value: "booked",
+              label: "Booked",
+              hint: dialogSelf ? "In My deliveries, stock taken off the shelf" : "With the courier, stock taken off the shelf",
+            },
+            {
+              value: "delivered",
+              label: "Delivered",
+              hint: dialogSelf ? "Sold, and you have the cash" : "Sold, waits for the courier payout",
+            },
             { value: "returned", label: "Returned", hint: "Came back, stock on the shelf again" },
           ]}
           onSave={async (status) => {

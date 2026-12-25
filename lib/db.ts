@@ -41,6 +41,7 @@ import {
 import { getTenantSession, requireTenantSession } from "./tenant-context.ts";
 import { authorizedTenantSchema } from "./tenants.ts";
 import { markSchemaCurrent, schemaIsCurrent } from "./schema-once.ts";
+import { SELF_DELIVERY_COURIER, isSelfDelivery, selfDeliveryWaybill } from "./self-delivery.ts";
 
 // Data layer. Connects directly to Postgres (Supabase) when DATABASE_URL is set,
 // otherwise falls back to an in-memory store so the dashboard works before the
@@ -397,6 +398,12 @@ export async function updateOrderSalesAccount(id: string, salesAccountId: string
       const order = current.rows[0] as Order | undefined;
       if (!order) throw new Error("Order not found");
       if (order.remitted_at) throw new Error("A remitted order's sales account cannot be changed");
+      const own = await db!.query(
+        `select 1 from shipping_manifests m, sales_accounts a
+          where m.order_id = $1 and m.courier_name = $2 and a.id = $3 and not a.is_default`,
+        [id, SELF_DELIVERY_COURIER, salesAccountId]
+      );
+      if (own.rows[0]) throw new Error("An order you deliver yourself cannot be changed to another seller");
       const { rows } = await db!.query(
         "update orders set sales_account_id = $1 where id = $2 returning *",
         [salesAccountId, id]
@@ -409,6 +416,12 @@ export async function updateOrderSalesAccount(id: string, salesAccountId: string
   if (!order) throw new Error("Order not found");
   if (!memSalesAccounts.has(salesAccountId)) throw new Error("Sales account not found");
   if (order.remitted_at) throw new Error("A remitted order's sales account cannot be changed");
+  if (
+    !memSalesAccounts.get(salesAccountId)!.is_default &&
+    [...memManifests.values()].some((m) => m.order_id === id && isSelfDelivery(m))
+  ) {
+    throw new Error("An order you deliver yourself cannot be changed to another seller");
+  }
   const updated = { ...order, sales_account_id: salesAccountId };
   memOrders.set(id, updated);
   return updated;
@@ -888,6 +901,66 @@ export async function updateOrderStatus(
   }
 }
 
+// A status the operator picked by hand. For a courier parcel that is only the
+// status (and its stock). A self-delivered parcel has no courier to report the
+// outcome or pay out later, so picking it also records when it was settled and
+// that the cash is in. Picking another status takes that record back, so a
+// wrong tap leaves nothing behind in the reports.
+export async function setOrderStatusByHand(id: string, status: OrderStatus): Promise<void> {
+  const settled = status === "delivered" || status === "returned";
+  const checkpoint = status === "delivered" ? "Delivered by you" : "Not accepted, brought back by you";
+  if (pool) {
+    await ensureOrderNoSchema(pool);
+    await ensureRemittanceSchema(pool);
+    return withTransaction(async (tx) => {
+      const db = tx!;
+      const order = (await db.query("select * from orders where id = $1 for update", [id])).rows[0] as Order | undefined;
+      if (!order) throw new Error("Order not found");
+      const manifest = (await db.query("select * from shipping_manifests where order_id = $1 limit 1", [id]))
+        .rows[0] as ShippingManifest | undefined;
+      if (!isSelfDelivery(manifest)) return updateOrderStatus(id, status, db);
+      if (order.order_status === status) return; // a second tap keeps the first time
+      await updateOrderStatus(id, status, db);
+      await db.query("update orders set remitted_at = case when $2::boolean then now() end where id = $1", [
+        id,
+        status === "delivered",
+      ]);
+      await db.query("delete from tracking_events where order_id = $1 and outcome in ('delivered', 'returned')", [id]);
+      if (settled) await addTrackingEvent(id, checkpoint, status, db);
+      if (status === "pending") {
+        // Off the delivery round: drop our waybill so it can go by courier, and
+        // the old label's stamps so the new label is printed and scanned.
+        await db.query("delete from shipping_manifests where id = $1", [manifest!.id]);
+        const stamps = ["invoice_printed_at", "invoice_sent_at", "shipped_at"].filter((column) => column in order);
+        if (stamps.length > 0) {
+          await db.query(`update orders set ${stamps.map((column) => `${column} = null`).join(", ")} where id = $1`, [id]);
+        }
+      }
+    });
+  }
+  return withMemOrderLock(id, async () => {
+    const order = memOrders.get(id);
+    if (!order) throw new Error("Order not found");
+    const manifest = [...memManifests.values()].find((m) => m.order_id === id);
+    if (!isSelfDelivery(manifest)) return updateOrderStatus(id, status, null);
+    if (order.order_status === status) return;
+    await updateOrderStatus(id, status, null);
+    memOrders.set(id, {
+      ...memOrders.get(id)!,
+      remitted_at: status === "delivered" ? new Date().toISOString() : null,
+      ...(status === "pending" ? { invoice_printed_at: null, invoice_sent_at: null } : {}),
+    });
+    for (let i = memTrackingEvents.length - 1; i >= 0; i--) {
+      const event = memTrackingEvents[i];
+      if (event.order_id === id && (event.outcome === "delivered" || event.outcome === "returned")) {
+        memTrackingEvents.splice(i, 1);
+      }
+    }
+    if (settled) await addTrackingEvent(id, checkpoint, status, null);
+    if (status === "pending") memManifests.delete(manifest!.id);
+  });
+}
+
 export class OrderCancelConflictError extends Error {}
 
 // The customer called it off after booking (or a duplicate slipped through).
@@ -1238,7 +1311,7 @@ export async function bookOrderOnce(
         null
       );
       await updateOrderStatus(id, "booked", null);
-      await addTrackingEvent(id, `Booked with ${booking.courier_name}`, "booked", null);
+      await addTrackingEvent(id, bookedCheckpoint(booking.courier_name), "booked", null);
       return { order: { ...order, order_status: "booked" as const }, manifest, reused: false };
     });
   }
@@ -1316,11 +1389,36 @@ export async function bookOrderOnce(
       );
       await updateOrderStatus(id, "booked", tx);
       await tx.query("update orders set booking_claimed_at = null where id = $1", [id]);
-      await addTrackingEvent(id, `Booked with ${booking.courier_name}`, "booked", tx);
+      await addTrackingEvent(id, bookedCheckpoint(booking.courier_name), "booked", tx);
       return { order: { ...order, order_status: "booked" as const }, manifest, reused: false };
     });
   }
 }
+
+// "Deliver myself": the same claim, manifest and stock steps as a courier
+// booking, with our own waybill in place of the courier's answer.
+export async function bookSelfDelivery(
+  id: string
+): Promise<{ order: Order; manifest: ShippingManifest; reused: boolean }> {
+  const accounts = await listSalesAccounts(false);
+  const result = await bookOrderOnce(id, async (order) => {
+    // Other sellers are paid from the courier's invoices, which will never list
+    // this parcel, so their share would be lost.
+    if (!accounts.find((account) => account.id === order.sales_account_id)?.is_default) {
+      throw new OrderBookingConflictError("Only your own account's orders can be delivered by you");
+    }
+    return { courier_name: SELF_DELIVERY_COURIER, tracking_id: selfDeliveryWaybill(order), pdf_label_url: null };
+  });
+  if (!isSelfDelivery(result.manifest)) {
+    throw new OrderBookingConflictError(
+      `Already booked with ${result.manifest.courier_name} (${result.manifest.tracking_id})`
+    );
+  }
+  return result;
+}
+
+const bookedCheckpoint = (courierName: string) =>
+  courierName === SELF_DELIVERY_COURIER ? "You deliver this one" : `Booked with ${courierName}`;
 
 interface BookingResultLike {
   courier_name: string;
@@ -1433,6 +1531,7 @@ export async function listInFlightTrackedOrders(): Promise<
             where o.order_status = 'returned' and e.order_id = o.id and e.status = 'returned_to_ho'
          ) r on true
         where o.archived_at is null
+          and m.courier_name <> '${SELF_DELIVERY_COURIER}' -- the courier has never heard of these
           and (o.order_status = 'booked'
             or (o.order_status = 'returned' and o.remitted_at is null
               and r.returned_at > now() - make_interval(days => ${RETURN_RECHECK_DAYS})))
@@ -1460,7 +1559,7 @@ export async function listInFlightTrackedOrders(): Promise<
   const out: Array<{ order: Order; manifest: ShippingManifest; returnedAt: string | null }> = [];
   for (const manifest of memManifests.values()) {
     const order = memOrders.get(manifest.order_id);
-    if (!order || order.archived_at) continue;
+    if (!order || order.archived_at || isSelfDelivery(manifest)) continue;
     if (order.order_status === "booked") {
       out.push({ order, manifest, returnedAt: null });
     } else if (order.order_status === "returned" && !order.remitted_at) {
@@ -1512,13 +1611,16 @@ export async function listManifests(orderIds?: string[]): Promise<ShippingManife
   return [...memManifests.values()].filter((m) => !ids || ids.has(m.order_id));
 }
 
-// /api/metrics only needs when each order was dispatched.
+// /api/metrics only needs when each order was dispatched, and which ones the
+// owner delivers (no courier fee).
 export async function listManifestDispatches(): Promise<ShippingManifest[]> {
   if (pool) {
     const { rows } = await pool.query(
-      `select '' as id, order_id, created_at, '' as courier_name, '' as tracking_id,
+      `select '' as id, order_id, created_at,
+              case when courier_name = $1 then courier_name else '' end as courier_name, '' as tracking_id,
               null as pdf_label_url, null as last_checkpoint
-         from shipping_manifests order by created_at desc`
+         from shipping_manifests order by created_at desc`,
+      [SELF_DELIVERY_COURIER]
     );
     return rows as ShippingManifest[];
   }
@@ -2712,7 +2814,7 @@ export async function getTrackingHealth(): Promise<TrackingHealth> {
           (select count(*)::int from tracking_notification_jobs where status in ('pending','processing')) as queue_pending,
           (select count(*)::int from tracking_notification_jobs where status='failed') as queue_failed,
           (select count(*)::int from shipping_manifests m join orders o on o.id=m.order_id
-            where o.order_status='booked' and coalesce((select max(created_at) from tracking_events t where t.order_id=o.id),m.created_at) < now()-interval '24 hours') as stale_in_flight`
+            where o.order_status='booked' and m.courier_name <> '${SELF_DELIVERY_COURIER}' and coalesce((select max(created_at) from tracking_events t where t.order_id=o.id),m.created_at) < now()-interval '24 hours') as stale_in_flight`
       ),
       pool.query(
         `with latest as (

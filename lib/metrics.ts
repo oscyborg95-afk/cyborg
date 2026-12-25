@@ -10,6 +10,7 @@ import { courierCostFor } from "./districts.ts";
 import { isTerminalCourierReturn } from "./courier-status.ts";
 import { bankPaymentOf, orderRevenue, paymentMethodOf } from "./payments.ts";
 import { phoneKey } from "./risk.ts";
+import { isSelfDelivery } from "./self-delivery.ts";
 
 // Level thresholds by cumulative SHIPPED orders (anything handed to a courier).
 // Level N is complete at LEVELS[N]. Progress moves the moment you book an order,
@@ -265,6 +266,14 @@ export function computeMetrics(
     ? allManifests.filter((m) => !cancelledIds.has(m.order_id))
     : allManifests;
   const orderById = new Map(orders.map((o) => [o.id, o]));
+  // Parcels the owner drops off personally cost no courier fee either way.
+  const selfDelivered = new Set(manifests.filter(isSelfDelivery).map((m) => m.order_id));
+  const deliveryFee = (o: Order): number =>
+    selfDelivered.has(o.id)
+      ? 0
+      : courierCostFor(o.district, settings.courier_cost_base, settings.courier_cost_overrides);
+  const returnFee = (orderId: string): number =>
+    selfDelivered.has(orderId) ? 0 : Number(settings.courier_return_cost);
   const delivered = orders.filter((o) => o.order_status === "delivered").length;
   const totalPackages = orders.filter((o) => o.order_status !== "pending").length;
   const cashInFlight = orders
@@ -531,13 +540,13 @@ export function computeMetrics(
       if (!o) continue;
       revenue += orderRevenue(o);
       cogs += orderCogs(o);
-      courierCost += courierCostFor(o.district, settings.courier_cost_base, settings.courier_cost_overrides);
+      courierCost += deliveryFee(o);
       deliveredCount++;
     }
     for (const [orderId, day] of returnedDayByOrder) {
       if (!inWindow(day)) continue;
       if (!orderById.has(orderId)) continue;
-      courierCost += Number(settings.courier_return_cost);
+      courierCost += returnFee(orderId);
       returnedCount++;
     }
     let adSpendTotal = 0;
@@ -564,10 +573,15 @@ export function computeMetrics(
 
   // Return loss this month — flat round-trip fee per parcel that came back.
   let monthReturnCount = 0;
-  for (const [, day] of returnedDayByOrder) if (inMonth(day)) monthReturnCount++;
+  let monthReturnLoss = 0;
+  for (const [orderId, day] of returnedDayByOrder) {
+    if (!inMonth(day)) continue;
+    monthReturnCount++;
+    monthReturnLoss += returnFee(orderId);
+  }
   const returnLoss: ReturnLoss = {
     monthCount: monthReturnCount,
-    monthLoss: monthReturnCount * Number(settings.courier_return_cost),
+    monthLoss: monthReturnLoss,
   };
 
   // Cost of re-sending parcels we packed wrong. Booked on the same settlement
@@ -582,7 +596,7 @@ export function computeMetrics(
     mistakeCount++;
     mistakeLoss +=
       orderCogs(o) +
-      courierCostFor(o.district, settings.courier_cost_base, settings.courier_cost_overrides);
+      deliveryFee(o);
   }
   const mistakeCost: MistakeCost = { monthCount: mistakeCount, monthLoss: mistakeLoss };
 
@@ -689,13 +703,13 @@ export function computeMetrics(
     m.delivered++;
     m.revenue += orderRevenue(o);
     m.cogs += orderCogs(o);
-    m.courier += courierCostFor(o.district, settings.courier_cost_base, settings.courier_cost_overrides);
+    m.courier += deliveryFee(o);
   }
   for (const [orderId, day] of returnedDayByOrder) {
     if (!orderById.has(orderId)) continue;
     const m = bucketFor(monthOf(day));
     m.returned++;
-    m.courier += Number(settings.courier_return_cost);
+    m.courier += returnFee(orderId);
   }
   for (const s of adSpend) bucketFor(monthOf(s.day)).ad += Number(s.amount);
 
@@ -799,7 +813,7 @@ export function computeMetrics(
   for (const [orderId, deliveredDay] of deliveredDayByOrder) {
     const dispatchDay = dispatchDayByOrder.get(orderId);
     const o = orderById.get(orderId);
-    if (!dispatchDay || !o) continue;
+    if (!dispatchDay || !o || selfDelivered.has(orderId)) continue; // courier speed only
     const days = civilDiff(dispatchDay, deliveredDay);
     if (days < 0 || days > 60) continue;
     speedSum += days;

@@ -11,6 +11,7 @@ import {
   type ScanSibling,
 } from "./parcel-scan-policy.ts";
 import { markSchemaCurrent, schemaIsCurrent } from "./schema-once.ts";
+import { isSelfDelivery } from "./self-delivery.ts";
 import { requireTenantSession } from "./tenant-context.ts";
 import type { Order } from "./types.ts";
 
@@ -307,7 +308,7 @@ export async function checkParcelAtCourier(
   options: { retryDelayMs?: number } = {}
 ): Promise<CourierCheck> {
   const [manifest] = await listManifests([orderId]);
-  if (!manifest || /\(mock\)/i.test(manifest.courier_name)) return { state: "skipped" };
+  if (!manifest || isSelfDelivery(manifest) || /\(mock\)/i.test(manifest.courier_name)) return { state: "skipped" };
   const delay = options.retryDelayMs ?? 1200;
   let notFound = 0;
   for (let attempt = 0; attempt < 2; attempt++) {

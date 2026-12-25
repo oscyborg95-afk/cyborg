@@ -5,6 +5,7 @@
 // printer so both record the same reason and follow the same rules.
 
 import { useEffect, useRef, useState } from "react";
+import { isSelfDelivery } from "@/lib/self-delivery";
 import type { Order } from "@/lib/types";
 import { Button } from "./ui";
 
@@ -70,6 +71,7 @@ export function CancelOrderDialog({
     }
   }
 
+  const selfDelivery = isSelfDelivery({ courier_name: courierName ?? "" });
   const ref = order.order_no ? `${order.order_no} · ` : "";
   return (
     <div
@@ -121,12 +123,15 @@ export function CancelOrderDialog({
 
         <ul className="mt-4 space-y-2 rounded-xl bg-cream/60 p-3 text-sm font-semibold text-ink">
           <li>📦 Stock goes back on the shelf; the order leaves invoices, tracking and your shipped count.</li>
-          {order.order_status === "booked" && (
+          {order.order_status === "booked" && selfDelivery && (
+            <li className="font-bold text-flame-dark">🛵 Take this parcel off your delivery pile.</li>
+          )}
+          {order.order_status === "booked" && !selfDelivery && (
             <li className="font-bold text-flame-dark">
               🚚 Also cancel waybill {trackingId ?? ""} with {courierName || "the courier"} so it is not collected or charged.
             </li>
           )}
-          {order.order_status === "booked" && (
+          {order.order_status === "booked" && !selfDelivery && (
             <li>↩️ Courier already picked it up? Don&rsquo;t cancel here — let it come back as a return.</li>
           )}
         </ul>

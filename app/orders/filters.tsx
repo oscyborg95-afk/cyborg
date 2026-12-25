@@ -8,7 +8,7 @@ import { Button } from "../components/ui";
 import { useIsDesktop } from "../components/use-is-desktop";
 
 export type DatePreset = "all" | "today" | "yesterday" | "7days" | "month" | "custom";
-export type StatusFilter = "all" | "pending" | "booked" | "delivered" | "returned" | "cancelled" | "unremitted";
+export type StatusFilter = "all" | "pending" | "booked" | "delivered" | "returned" | "cancelled" | "unremitted" | "mine";
 
 export interface ListFilters {
   date: DatePreset;
@@ -99,6 +99,11 @@ export function activeFilters(
   return active;
 }
 
+const TAB_HINTS: Partial<Record<StatusFilter, string>> = {
+  unremitted: "Delivered, but the courier has not paid you yet",
+  mine: "Parcels you still have to drop off yourself",
+};
+
 export function StatusTabs({
   value,
   counts,
@@ -112,6 +117,7 @@ export function StatusTabs({
     ["all", "All"],
     ["pending", "Pending"],
     ["booked", "Booked"],
+    ["mine", "🛵 My deliveries"],
     ["delivered", "Delivered"],
     ["returned", "Returned"],
     ["cancelled", "Cancelled"],
@@ -131,7 +137,7 @@ export function StatusTabs({
             type="button"
             aria-pressed={on}
             onClick={() => onChange(key)}
-            title={key === "unremitted" ? "Delivered, but the courier has not paid you yet" : undefined}
+            title={TAB_HINTS[key]}
             className={`flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl border-2 px-3 font-display text-sm font-extrabold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-frog lg:min-h-10 ${
               on
                 ? "border-grape bg-grape-tint text-grape-dark"

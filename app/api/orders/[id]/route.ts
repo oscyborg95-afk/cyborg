@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { archiveOrder, getOrder, updateOrderSalesAccount, updateOrderStatus } from "@/lib/db";
+import { archiveOrder, getOrder, setOrderStatusByHand, updateOrderSalesAccount } from "@/lib/db";
 import type { OrderStatus } from "@/lib/types";
 
 const STATUSES: OrderStatus[] = ["pending", "booked", "delivered", "returned"];
@@ -25,7 +25,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   const order = await getOrder(id);
   if (!order) return NextResponse.json({ error: "Order not found" }, { status: 404 });
   try {
-    await updateOrderStatus(id, status);
+    await setOrderStatusByHand(id, status);
     return NextResponse.json({ ok: true });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Update failed";

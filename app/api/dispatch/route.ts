@@ -1,15 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
+  OrderBookingConflictError,
   bookOrderOnce,
+  bookSelfDelivery,
   createOrder,
   upsertChatState,
 } from "@/lib/db";
 import { bookCourierOrder } from "@/lib/couriers";
 import { itemsSummary, parseItems } from "@/lib/items";
+import { isSelfDelivery } from "@/lib/self-delivery";
 import { codToCollect, orderValue, paymentMethodOf } from "@/lib/payments";
 
 // The one-click "Book & Print Waybill" action:
 // save order → book courier → chat state = SHIPPED.
+// With `self_delivery` the owner drops it off, so no courier is contacted.
 // The WhatsApp confirmation is NOT sent here — the operator reviews and sends
 // it manually from the workspace (a booked parcel shouldn't auto-message).
 export const maxDuration = 60;
@@ -36,6 +40,7 @@ export async function POST(req: NextRequest) {
     payment_method = "cod",
     replaces_order_id = null,
     sales_account_id = null,
+    self_delivery = false,
   } = body;
 
   if (!chat_id || !customer_name || !phone_number || !parsed_address || !district) {
@@ -93,9 +98,13 @@ export async function POST(req: NextRequest) {
       replaces_order_id: paymentMethod === "replacement" ? replaces_order_id || null : null,
     }, undefined, idempotencyKey);
 
-    const booked = await bookOrderOnce(pendingOrder.id, (order) =>
-      bookCourierOrder(order, order.city_id)
-    );
+    const booked =
+      self_delivery === true
+        ? await bookSelfDelivery(pendingOrder.id)
+        : await bookOrderOnce(pendingOrder.id, (order) => bookCourierOrder(order, order.city_id));
+    if (self_delivery !== true && isSelfDelivery(booked.manifest)) {
+      throw new OrderBookingConflictError("This order is already set to be delivered by you.");
+    }
     await upsertChatState(phone_number, chat_id, "SHIPPED", customer_name);
 
     return NextResponse.json({
@@ -105,6 +114,6 @@ export async function POST(req: NextRequest) {
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Dispatch failed";
-    return NextResponse.json({ error: message }, { status: 502 });
+    return NextResponse.json({ error: message }, { status: err instanceof OrderBookingConflictError ? 409 : 502 });
   }
 }

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { listManifests, updateManifestBranch } from "@/lib/db";
 import { getCourierLiveTracking } from "@/lib/couriers";
 import { CourierWaybillNotFoundError } from "@/lib/public-tracking";
+import { isSelfDelivery } from "@/lib/self-delivery";
 
 // Ask the courier, right now, where this parcel is: the branch holding it and
 // the full tracking history. Saves the branch so lists show it from then on.
@@ -12,6 +13,9 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   try {
     const [manifest] = await listManifests([id]);
     if (!manifest) return NextResponse.json({ error: "This order has no waybill yet." }, { status: 404 });
+    if (isSelfDelivery(manifest)) {
+      return NextResponse.json({ error: "You are delivering this order yourself, so the courier has no tracking for it." }, { status: 409 });
+    }
     const live = await getCourierLiveTracking(manifest.tracking_id);
     if (live.branch && live.branch !== manifest.courier_branch) {
       await updateManifestBranch(manifest.id, live.branch).catch((error) =>

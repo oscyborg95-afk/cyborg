@@ -30,6 +30,7 @@ import type {
   WaMessage,
 } from "@/lib/types";
 import { Froggy } from "./components/froggy";
+import { isSelfDelivery } from "@/lib/self-delivery";
 import { useConfirm } from "./components/confirm-dialog";
 import { Button, Card, Confetti } from "./components/ui";
 import { CityPicker } from "./components/city-picker";
@@ -543,6 +544,8 @@ export default function Workspace() {
   }, []);
 
   const activeChatIdRef = useRef<string | null>(null);
+  // The order whose courier booking went out without a confirmed answer.
+  const courierTriedRef = useRef<string | null>(null);
   const dispatchKeyRef = useRef<{ chatId: string; key: string } | null>(null);
   activeChatIdRef.current = activeChatId;
   const mobileViewRef = useRef<MobileView>("inbox");
@@ -635,7 +638,7 @@ export default function Workspace() {
         : phoneKey(activePhone))
     : null;
   const latestManifest = manifests
-    .filter((m) => activeOrders.some((o) => o.id === m.order_id))
+    .filter((m) => !isSelfDelivery(m) && activeOrders.some((o) => o.id === m.order_id))
     .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
 
   const loadChats = useCallback(async () => {
@@ -1294,12 +1297,24 @@ export default function Workspace() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeChatId, salesAccounts]);
 
-  async function dispatch() {
+  // `self` = the owner drops it off: same order and label, no courier booking.
+  async function dispatch(self = false) {
     if (!draft || !activeChatId) return;
     if (dispatchKeyRef.current?.chatId !== activeChatId) {
       dispatchKeyRef.current = { chatId: activeChatId, key: crypto.randomUUID() };
     }
     const idempotencyKey = dispatchKeyRef.current.key;
+    if (self && courierTriedRef.current === idempotencyKey) {
+      const ok = await confirm({
+        title: "Check the courier portal first",
+        message: "Booking this order with the courier was tried and not confirmed, so the courier may already have it.",
+        confirmLabel: "Deliver myself",
+        cancelLabel: "Go back",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    if (!self) courierTriedRef.current = idempotencyKey;
     setDispatching(true);
     setError(null);
     setNotice(null);
@@ -1318,6 +1333,7 @@ export default function Workspace() {
           discount: Number(draft.discount || 0),
           payment_method: draft.payment_method,
           replaces_order_id: draft.replaces_order_id || null,
+          self_delivery: self,
         }),
       });
       const rawText = await res.text();
@@ -1335,12 +1351,12 @@ export default function Workspace() {
         throw new Error(data?.error || `Dispatch failed (${res.status}) — tap Dispatch again to retry safely`);
       }
       if (data.manifest?.pdf_label_url) window.open(data.manifest.pdf_label_url, "_blank");
-      setNotice(`Booked ✓ ${data.manifest.tracking_id}`);
+      setNotice(`${self ? "🛵 You deliver" : "Booked"} ✓ ${data.manifest.tracking_id}`);
       // Draft the customer confirmation but let the operator send it manually.
       setConfirmText(
         t.shippedConfirmation(
           data.order.total_cod,
-          data.manifest.tracking_id,
+          self ? undefined : data.manifest.tracking_id,
           isPrepaid(data.order)
         )
       );
@@ -1361,7 +1377,7 @@ export default function Workspace() {
           window.dispatchEvent(new CustomEvent("metrics:refresh", { detail: m }));
           const goalDone = m.shippedToday >= m.dailyGoal;
           setNotice(
-            `Booked ✓ ${data.manifest.tracking_id}` +
+            `${self ? "🛵 You deliver" : "Booked"} ✓ ${data.manifest.tracking_id}` +
               (goalDone
                 ? ` — 🎯 DAILY GOAL COMPLETE (${m.shippedToday}/${m.dailyGoal})!`
                 : ` — 📦 ${m.shippedToday}/${m.dailyGoal} today, ${m.dailyGoal - m.shippedToday} to go!`)
@@ -2039,14 +2055,24 @@ export default function Workspace() {
                 </div>
                 <Button
                   tone="frog"
-                  onClick={dispatch}
+                  onClick={() => void dispatch()}
                   disabled={dispatching || draft.items.length === 0}
                   className="w-full !py-3"
                 >
                   {dispatching ? "🚀 Dispatching…" : "🚀 DISPATCH — book & message"}
                 </Button>
+                {salesAccounts.find((account) => account.id === draft.sales_account_id)?.is_default && (
+                  <Button
+                    tone="ghost"
+                    onClick={() => void dispatch(true)}
+                    disabled={dispatching || draft.items.length === 0}
+                    className="w-full !py-3"
+                  >
+                    🛵 Deliver myself, no courier
+                  </Button>
+                )}
                 <p className="text-xs font-semibold leading-snug text-ink-soft">
-                  Books the courier, saves the tracking ID, and marks this chat SHIPPED.
+                  Dispatch books the courier, saves the tracking ID, and marks this chat SHIPPED.
                   The Sinhala confirmation is drafted for you to review &amp; send.
                 </p>
               </div>

@@ -12,6 +12,9 @@ import {
 } from "@/lib/courier-branches";
 import { BANK_PAYMENT_META, PAYMENT_METHOD_META, bankPaymentOf, orderValue, paymentMethodOf } from "@/lib/payments";
 import { phoneKey } from "@/lib/risk";
+import { isSelfDelivery } from "@/lib/self-delivery";
+import { useConfirm } from "../../components/confirm-dialog";
+import { settlePrompt, settleSelfDelivery, type SelfOutcome } from "../self-delivery";
 import { Froggy } from "../../components/froggy";
 import { HistoryCard, type HistoryOrder } from "../../components/customer-history";
 import { openGlobalSearch } from "../../components/global-search";
@@ -114,6 +117,10 @@ export default function OrderViewPage() {
   const [live, setLive] = useState<LiveTracking | null>(null);
   const [liveState, setLiveState] = useState<"idle" | "loading" | "error">("idle");
   const [liveError, setLiveError] = useState("");
+  const { confirm, confirmDialog } = useConfirm();
+  const [version, setVersion] = useState(0); // bumped to read the order again
+  const [settling, setSettling] = useState(false);
+  const [settleError, setSettleError] = useState("");
 
   const loadLive = useCallback(async () => {
     setLiveState("loading");
@@ -140,7 +147,7 @@ export default function OrderViewPage() {
         setData(body);
         setError("");
         // Ask the courier where the parcel is as soon as we know it has a waybill.
-        if (body.manifest) void loadLive();
+        if (body.manifest && !isSelfDelivery(body.manifest)) void loadLive();
       } catch (cause) {
         if (!cancelled) setError(cause instanceof Error ? cause.message : "Could not load this order");
       }
@@ -148,7 +155,21 @@ export default function OrderViewPage() {
     return () => {
       cancelled = true;
     };
-  }, [id, loadLive]);
+  }, [id, loadLive, version]);
+
+  async function settle(order: Order, outcome: SelfOutcome) {
+    if (!(await confirm(settlePrompt(order, outcome)))) return;
+    setSettling(true);
+    setSettleError("");
+    try {
+      await settleSelfDelivery(order.id, outcome);
+      setVersion((v) => v + 1);
+    } catch (cause) {
+      setSettleError(cause instanceof Error ? cause.message : "Could not update the order");
+    } finally {
+      setSettling(false);
+    }
+  }
 
   if (error) {
     return (
@@ -177,6 +198,7 @@ export default function OrderViewPage() {
   }
 
   const { order, manifest, attempts, customer, history } = data;
+  const selfDelivery = isSelfDelivery(manifest);
   const branchName = live?.branch ?? manifest?.courier_branch ?? null;
   const items = order.items?.length
     ? order.items
@@ -201,7 +223,7 @@ export default function OrderViewPage() {
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="truncate font-display text-2xl font-extrabold text-ink">{order.customer_name}</h1>
             <span className={`rounded-lg px-2 py-1 font-display text-xs font-extrabold uppercase ${STATUS_PILL[order.order_status]}`}>
-              {STATUS_WORD[order.order_status] ?? order.order_status}
+              {selfDelivery && order.order_status === "booked" ? "You deliver" : STATUS_WORD[order.order_status] ?? order.order_status}
             </span>
             {order.archived_at && <span className="rounded-lg bg-surface-soft px-2 py-1 font-display text-xs font-extrabold uppercase text-ink-soft">Archived</span>}
           </div>
@@ -220,7 +242,7 @@ export default function OrderViewPage() {
           </Section>
 
           {/* Where is the parcel, and who to call about it */}
-          <Section title="🚚 Courier">
+          <Section title={selfDelivery ? "🛵 Your delivery" : "🚚 Courier"}>
             {manifest ? (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center gap-2">
@@ -242,7 +264,20 @@ export default function OrderViewPage() {
                     Courier says: <span className="text-sky-dark">{live.currentStatus}</span>
                   </p>
                 )}
-                <BranchPanel branch={branchName} checking={liveState === "loading" && !branchName} />
+                {selfDelivery && order.order_status === "booked" && (
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <Button tone="frog" disabled={settling} onClick={() => void settle(order, "delivered")} className="min-h-12">
+                      ✅ Delivered{Number(order.total_cod) > 0 ? ", cash received" : ""}
+                    </Button>
+                    <Button tone="ghost" disabled={settling} onClick={() => void settle(order, "returned")} className="min-h-12">
+                      ↩️ Didn’t take it
+                    </Button>
+                  </div>
+                )}
+                {settleError && (
+                  <p role="alert" className="rounded-xl bg-danger-bg px-3 py-2 text-sm font-bold text-danger-ink">{settleError}</p>
+                )}
+                {!selfDelivery && <BranchPanel branch={branchName} checking={liveState === "loading" && !branchName} />}
                 {liveState === "loading" && branchName && (
                   <p className="text-xs font-bold text-ink-soft">Checking the courier for updates…</p>
                 )}
@@ -317,7 +352,7 @@ export default function OrderViewPage() {
               )}
               <div className="flex justify-between text-ink"><dt>Order value</dt><dd>Rs. {orderValue(order).toLocaleString("en-LK")}</dd></div>
               <div className="flex justify-between font-display text-base font-extrabold text-ink">
-                <dt>Courier collects</dt><dd>Rs. {Number(order.total_cod).toLocaleString("en-LK")}</dd>
+                <dt>{selfDelivery ? "You collect" : "Courier collects"}</dt><dd>Rs. {Number(order.total_cod).toLocaleString("en-LK")}</dd>
               </div>
               <div className="flex justify-between text-ink-soft"><dt>Payment</dt><dd>{payment.emoji} {payment.label}</dd></div>
               {bankCheck && (
@@ -330,9 +365,9 @@ export default function OrderViewPage() {
                   </dd>
                 </div>
               )}
-              {order.order_status === "delivered" && (
+              {order.order_status === "delivered" && !(selfDelivery && Number(order.total_cod) === 0) && (
                 <div className="flex justify-between text-ink-soft">
-                  <dt>Courier payout</dt>
+                  <dt>{selfDelivery ? "Cash" : "Courier payout"}</dt>
                   <dd className={order.remitted_at ? "text-frog-dark" : "text-gold-dark"}>
                     {order.remitted_at ? `Received ${when(order.remitted_at)}` : "Awaiting payout"}
                   </dd>
@@ -372,11 +407,12 @@ export default function OrderViewPage() {
             </Section>
           )}
 
-          <Section title="📍 Courier tracking history">
+          <Section title={selfDelivery ? "📍 Delivery history" : "📍 Courier tracking history"}>
             <TrackingHistory live={live} events={data.events} loading={liveState === "loading"} />
           </Section>
         </div>
       </div>
+      {confirmDialog}
     </main>
   );
 }

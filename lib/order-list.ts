@@ -92,7 +92,9 @@ export interface BulkBookingPlan {
 export function planBulkBooking(
   orders: Order[],
   selected: ReadonlySet<string>,
-  failedIds: ReadonlySet<string> = new Set()
+  failedIds: ReadonlySet<string> = new Set(),
+  /** Why a pending order can't go this way, or null when it can. */
+  refuse: (order: Order) => string | null = () => null
 ): BulkBookingPlan {
   const ticked = orders.filter((o) => selected.has(o.id));
   const clear: Order[] = [];
@@ -101,6 +103,11 @@ export function planBulkBooking(
   for (const order of ticked) {
     if (order.order_status !== "pending") {
       skipped.push(STATUS_REASON[order.order_status]);
+      continue;
+    }
+    const refused = refuse(order);
+    if (refused) {
+      skipped.push(refused);
       continue;
     }
     const duplicates = findDuplicates(orders, order);

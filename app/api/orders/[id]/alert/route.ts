@@ -3,6 +3,7 @@ import { getOrder, getSettings, listManifests, recordCustomerAlert } from "@/lib
 import { alertBodyFor, makeTemplates } from "@/lib/templates";
 import { phoneToChatId } from "@/lib/phone";
 import { sendWhatsAppMessage, WorkerOfflineError } from "@/lib/wa";
+import { isSelfDelivery } from "@/lib/self-delivery";
 import { ALERT_KINDS, type AlertKind } from "@/lib/types";
 
 // Manually (re)send a tracking alert to the customer. Mirrors what the auto
@@ -31,7 +32,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   ]);
   const manifest = manifests.find((m) => m.order_id === id);
   const templates = makeTemplates(settings?.templates ?? {}, settings?.business_name || "Your Store");
-  const text = alertBodyFor(templates, kind, manifest?.tracking_id);
+  const text = alertBodyFor(templates, kind, isSelfDelivery(manifest) ? undefined : manifest?.tracking_id);
 
   try {
     await sendWhatsAppMessage(phoneToChatId(order.phone_number), text);
