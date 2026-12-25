@@ -45,7 +45,7 @@ function shortDate(iso: string) {
   return new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "2-digit", timeZone: "Asia/Colombo" });
 }
 
-/** Header trigger: a wide box on desktop, an icon on phones. Mounts the overlay. */
+/** Header trigger: a box where there is room, else an icon. Mounts the overlay. */
 export function GlobalSearch() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
@@ -82,11 +82,12 @@ export function GlobalSearch() {
         type="button"
         onClick={() => { setInitial(""); setOpen(true); }}
         aria-label="Search orders by waybill, name, phone or order number"
-        className="flex min-h-11 min-w-11 shrink items-center justify-center gap-2 rounded-xl border-2 border-cardline bg-surface-soft px-3 font-display text-sm font-extrabold text-ink-soft transition hover:border-frog hover:text-ink focus-visible:outline-2 focus-visible:outline-frog md:min-w-[13rem] md:justify-start lg:min-w-11 lg:justify-center xl:min-w-[16rem] xl:justify-start"
+        className="flex min-h-11 min-w-11 shrink items-center justify-center gap-2 rounded-xl border-2 border-cardline bg-surface-soft px-3 font-display text-sm font-extrabold text-ink-soft transition hover:border-frog hover:text-ink focus-visible:outline-2 focus-visible:outline-frog md:min-w-[13rem] md:justify-start lg:min-w-11 lg:justify-center @min-[18rem]/tools:max-w-[22rem] @min-[18rem]/tools:flex-1 @min-[18rem]/tools:justify-start"
       >
         <span aria-hidden="true">🔍</span>
-        <span className="hidden truncate md:inline lg:hidden xl:inline">Waybill, name, phone…</span>
-        <kbd className="ml-auto hidden rounded-md border border-cardline bg-surface px-1.5 font-mono text-xs text-ink-soft md:inline lg:hidden xl:inline">/</kbd>
+        <span className="hidden whitespace-nowrap @min-[18rem]/tools:inline @min-[25rem]/tools:hidden">Search orders</span>
+        <span className="hidden truncate md:inline lg:hidden @min-[25rem]/tools:inline">Waybill, name, phone…</span>
+        <kbd className="ml-auto hidden rounded-md border border-cardline bg-surface px-1.5 font-mono text-xs text-ink-soft md:inline lg:hidden @min-[18rem]/tools:inline">/</kbd>
       </button>
       {open && <SearchOverlay initial={initial} onClose={() => setOpen(false)} />}
     </>

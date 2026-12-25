@@ -93,7 +93,7 @@ export function NavTabs() {
 
   return (
     <>
-      <nav aria-label="Main navigation" className="hidden shrink-0 items-center gap-1.5 lg:flex">
+      <nav aria-label="Main navigation" className="hidden shrink-0 items-center gap-1 whitespace-nowrap lg:flex">
         {PRIMARY_TABS.map((item) => {
           const active = isActive(pathname, item.href);
           return (
@@ -101,7 +101,7 @@ export function NavTabs() {
               key={item.href}
               href={item.href}
               aria-current={active ? "page" : undefined}
-              className={`flex min-h-11 items-center gap-2 rounded-xl px-3 font-display text-sm font-extrabold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-frog ${
+              className={`flex min-h-11 items-center gap-1.5 rounded-xl px-2.5 font-display text-sm font-extrabold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-frog ${
                 active ? "bg-pond text-frog-dark shadow-2xs" : "text-ink-soft hover:bg-surface-soft hover:text-ink"
               }`}
             >
@@ -116,14 +116,14 @@ export function NavTabs() {
             onClick={() => setDesktopOpen((open) => !open)}
             aria-expanded={desktopOpen}
             aria-haspopup="menu"
-            className={`flex min-h-11 items-center gap-2 rounded-xl px-3 font-display text-sm font-extrabold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-frog ${
+            className={`flex min-h-11 items-center gap-1.5 rounded-xl px-2.5 font-display text-sm font-extrabold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-frog ${
               isToolActive || desktopOpen ? "bg-pond text-frog-dark" : "text-ink-soft hover:bg-surface-soft hover:text-ink"
             }`}
           >
             <span aria-hidden="true">✨</span> Tools <span aria-hidden="true">⌄</span>
           </button>
           {desktopOpen && (
-            <div role="menu" className="card3d absolute right-0 z-50 mt-2 w-72 border-2 border-cardline bg-surface p-2.5 shadow-2xl">
+            <div role="menu" className="card3d absolute right-0 z-50 mt-2 max-h-[calc(100dvh-5rem)] w-72 overflow-y-auto border-2 border-cardline bg-surface p-2.5 shadow-2xl">
               {TOOL_GROUPS.flatMap((group) => group.items).map((item) => (
                 <Link
                   key={item.href}

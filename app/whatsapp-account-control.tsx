@@ -5,21 +5,45 @@ import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { io, type Socket } from "socket.io-client";
 import { getWorkerConnection } from "@/lib/worker-client";
+import { ActionMenu, type ActionItem } from "./components/action-menu";
 import { Button } from "./components/ui";
+import { useLogout } from "./logout-button";
+import { useTheme } from "./theme-toggle";
 
 const WORKER_URL =
   process.env.NEXT_PUBLIC_WA_WORKER_URL || "http://localhost:3001";
 
 type ConnectionState = "checking" | "connected" | "unlinked" | "offline";
 
-export function WhatsAppAccountControl() {
+const STATUS: Record<ConnectionState, { short: string; full: string; hint: string; pill: string }> = {
+  checking: { short: "Checking", full: "Checking WhatsApp", hint: "One moment…", pill: "" },
+  connected: { short: "Connected", full: "WhatsApp connected", hint: "Your account is linked.", pill: "" },
+  unlinked: {
+    short: "Not linked",
+    full: "WhatsApp not linked",
+    hint: "Scan the QR code in Workspace to link it.",
+    pill: "!border-flame !bg-flame-tint",
+  },
+  offline: {
+    short: "Offline",
+    full: "WhatsApp offline",
+    hint: "Can't reach the WhatsApp service right now.",
+    pill: "!border-danger-ink !bg-danger-bg",
+  },
+};
+
+/** One socket, two faces: the compact switch below lg, the status menu from lg up. */
+export function WhatsAppAccountControl({ signedIn }: { signedIn: boolean }) {
   const router = useRouter();
   const [connection, setConnection] = useState<ConnectionState>("checking");
   const [open, setOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
+  const { dark, toggle: toggleTheme } = useTheme();
+  const { busy: loggingOut, logout } = useLogout();
+  // Whatever opened the dialog (either face), so closing it gives the focus back.
+  const openerRef = useRef<HTMLElement | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
 
   const loadStatus = useCallback(async () => {
@@ -78,7 +102,7 @@ export function WhatsAppAccountControl() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !submitting) {
         setOpen(false);
-        triggerRef.current?.focus();
+        openerRef.current?.focus();
         return;
       }
       if (event.key !== "Tab") return;
@@ -105,11 +129,17 @@ export function WhatsAppAccountControl() {
     };
   }, [open, submitting]);
 
+  const openDialog = () => {
+    openerRef.current = document.activeElement as HTMLElement | null;
+    setError(null);
+    setOpen(true);
+  };
+
   const closeDialog = () => {
     if (submitting) return;
     setOpen(false);
     setError(null);
-    triggerRef.current?.focus();
+    openerRef.current?.focus();
   };
 
   const switchAccount = async () => {
@@ -140,19 +170,31 @@ export function WhatsAppAccountControl() {
   };
 
   const connected = connection === "connected";
-  const stateLabel =
-    connection === "checking"
-      ? "Checking WhatsApp"
-      : connected
-        ? "WhatsApp connected"
-        : connection === "offline"
-          ? "WhatsApp offline"
-          : "WhatsApp not linked";
+  const status = STATUS[connection];
+  const stateLabel = status.full;
+
+  const items: ActionItem[] = [
+    ...(connected
+      ? [{ key: "switch", icon: "🔄", label: "Switch WhatsApp account", onSelect: openDialog }]
+      : []),
+    { key: "theme", icon: dark ? "☀️" : "🌙", label: dark ? "Day mode" : "Night mode", onSelect: toggleTheme },
+    ...(signedIn
+      ? [{
+          key: "logout",
+          icon: "🚪",
+          label: loggingOut ? "Logging out…" : "Log out",
+          hint: "Leave this workspace",
+          disabled: loggingOut,
+          divider: true,
+          onSelect: logout,
+        }]
+      : []),
+  ];
 
   return (
     <>
       <div
-        className="flex h-11 min-w-0 items-stretch overflow-hidden rounded-xl border-2 border-cardline bg-surface sm:h-9"
+        className="flex h-11 min-w-0 items-stretch overflow-hidden rounded-xl border-2 border-cardline bg-surface sm:h-9 lg:hidden"
         aria-label={stateLabel}
       >
         <span className="flex min-w-0 items-center gap-2 px-2.5">
@@ -167,17 +209,13 @@ export function WhatsAppAccountControl() {
                   : "bg-ink-soft")
             }
           />
-          <span className="hidden whitespace-nowrap font-display text-xs font-extrabold text-ink lg:inline">
-            {stateLabel}
-          </span>
         </span>
         <button
-          ref={triggerRef}
           type="button"
           disabled={!connected}
-          onClick={() => {
-            setError(null);
-            setOpen(true);
+          onClick={(event) => {
+            event.currentTarget.focus(); // Safari does not focus a clicked button
+            openDialog();
           }}
           aria-label={
             connected
@@ -187,11 +225,33 @@ export function WhatsAppAccountControl() {
           title={connected ? "Switch WhatsApp account" : stateLabel}
           className="border-l-2 border-cardline px-2.5 font-display text-xs font-extrabold text-frog-dark transition hover:bg-pond focus-visible:outline-2 focus-visible:outline-offset-[-3px] focus-visible:outline-frog disabled:cursor-not-allowed disabled:text-ink-soft disabled:opacity-70"
         >
-          <span className="hidden whitespace-nowrap min-[1400px]:inline">Switch account</span>
-          <span className="text-base leading-none min-[1400px]:hidden" aria-hidden="true">
+          <span className="text-base leading-none" aria-hidden="true">
             ↪
           </span>
         </button>
+      </div>
+
+      <div className="hidden lg:block">
+        <ActionMenu
+          label={`${stateLabel}. Account menu`}
+          title="Account"
+          items={items}
+          className={`h-11 !rounded-xl !border-2 ${status.pill}`}
+          header={
+            <div className="mb-1 border-b-2 border-cardline/60 px-3 pb-2.5 pt-1.5">
+              <p className="font-display text-sm font-extrabold text-ink">{stateLabel}</p>
+              <p className="text-xs font-semibold text-ink-soft">{status.hint}</p>
+            </div>
+          }
+        >
+          <span className="flex items-center gap-2 whitespace-nowrap px-2.5 text-sm tracking-normal">
+            <StatusMark connection={connection} />
+            {status.short}
+            <svg viewBox="0 0 12 8" className="h-2 w-3 shrink-0" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M1.5 1.5 6 6l4.5-4.5" />
+            </svg>
+          </span>
+        </ActionMenu>
       </div>
 
       {open &&
@@ -271,5 +331,23 @@ export function WhatsAppAccountControl() {
           document.body
         )}
     </>
+  );
+}
+
+/** The status dot. Trouble gets a "!" so it does not rest on colour. */
+function StatusMark({ connection }: { connection: ConnectionState }) {
+  if (connection === "offline" || connection === "unlinked") {
+    return (
+      <span
+        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-xs leading-none text-surface ${connection === "offline" ? "bg-danger-ink" : "bg-flame-dark"}`}
+      >
+        !
+      </span>
+    );
+  }
+  return (
+    <span
+      className={`h-2.5 w-2.5 shrink-0 rounded-full ${connection === "connected" ? "bg-frog" : "animate-pulse bg-gold"}`}
+    />
   );
 }

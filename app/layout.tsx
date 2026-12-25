@@ -83,19 +83,27 @@ export default async function RootLayout({
       </head>
       <body className="flex h-dvh min-w-0 flex-col overflow-hidden">
         <ServiceWorkerRegistration />
-        <header className="z-20 flex min-h-[3.75rem] min-w-0 shrink-0 items-center justify-between gap-2 border-b-2 border-cardline bg-surface/95 px-3 pb-2 pt-[calc(.5rem+env(safe-area-inset-top))] sm:px-4">
+        {/* From lg up: three columns. The nav keeps its own width in the middle, so it
+            never moves with the name, the badges or the WhatsApp state; the two
+            sides share the rest and drop details by their own width. */}
+        <header className="group/header z-20 flex min-h-[3.75rem] min-w-0 shrink-0 items-center justify-between gap-2 border-b-2 border-cardline bg-surface/95 px-3 pb-2 pt-[calc(.5rem+env(safe-area-inset-top))] sm:px-4 lg:grid lg:grid-cols-[minmax(0,6fr)_auto_minmax(0,5fr)] lg:gap-3">
           {/* Left: Brand Identity & Level Badge */}
-          <div className="flex min-w-0 shrink-0 items-center gap-2.5 lg:min-w-[5.5rem] lg:shrink">
+          <div className="flex min-w-0 items-center gap-2.5 lg:@container/brand">
             <Link
               href="/"
+              aria-label={businessName}
+              title={businessName}
               className="flex min-w-0 items-center gap-2 rounded-xl transition hover:opacity-90 focus-visible:outline-2 focus-visible:outline-frog"
             >
-              <Froggy mood="happy" size={36} bob={false} />
-              <span className="hidden max-w-[8.5rem] truncate font-display text-base font-extrabold tracking-tight text-frog-dark min-[360px]:block sm:max-w-none sm:text-lg">
+              <Froggy mood="happy" size={36} bob={false} className="shrink-0" />
+              <span
+                data-brand-name
+                className="hidden max-w-[8.5rem] truncate font-display text-base font-extrabold tracking-tight text-frog-dark min-[360px]:block sm:max-w-none sm:text-lg md:max-[60rem]:group-has-data-badges/header:hidden @max-[19rem]/brand:hidden"
+              >
                 {businessName}
               </span>
             </Link>
-            <div className="hidden xl:block ml-1">
+            <div className="hidden shrink-0 lg:block">
               <LevelBadge />
             </div>
           </div>
@@ -104,17 +112,20 @@ export default async function RootLayout({
           <NavTabs />
 
           {/* Right Utility Cluster */}
-          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2 lg:shrink-0">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2 lg:min-w-0 lg:justify-end lg:@container/tools">
             <GlobalSearch />
-            <div className="hidden md:block xl:hidden">
+            <div className="hidden md:block lg:hidden">
               <LevelBadge />
             </div>
-            <div className="hidden min-[360px]:block">
-              <WhatsAppAccountControl />
+            <div className="hidden shrink-0 min-[360px]:block">
+              <WhatsAppAccountControl signedIn={Boolean(session)} />
             </div>
-            <ThemeToggle />
+            {/* From lg up these two live in the WhatsApp status menu. */}
+            <div className="lg:hidden">
+              <ThemeToggle />
+            </div>
             {session && (
-              <div className="hidden sm:block">
+              <div className="hidden sm:block lg:hidden">
                 <LogoutButton />
               </div>
             )}

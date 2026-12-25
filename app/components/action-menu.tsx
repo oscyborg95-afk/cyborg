@@ -28,6 +28,7 @@ export function ActionMenu({
   label,
   title,
   items,
+  header,
   className = "",
   children = "⋯",
 }: {
@@ -36,6 +37,8 @@ export function ActionMenu({
   /** Heading of the phone sheet. */
   title: string;
   items: ActionItem[];
+  /** Read-only text above the entries. */
+  header?: ReactNode;
   className?: string;
   children?: ReactNode;
 }) {
@@ -65,12 +68,13 @@ export function ActionMenu({
       >
         <span aria-hidden="true">{children}</span>
       </button>
-      {open && isDesktop && <MenuPopover label={title} trigger={triggerRef} items={items} onRun={run} onClose={close} />}
+      {open && isDesktop && <MenuPopover label={title} trigger={triggerRef} items={items} header={header} onRun={run} onClose={close} />}
       {open && !isDesktop && (
         <DialogShell labelledBy={titleId} onClose={close}>
           <h2 id={titleId} className="mb-3 truncate font-display text-lg font-extrabold text-ink">
             {title}
           </h2>
+          {header}
           <ul className="space-y-1">
             {items.map((item) => (
               <li key={item.key} className={item.divider ? "border-t-2 border-cardline/60 pt-1" : undefined}>
@@ -149,16 +153,19 @@ function MenuPopover({
   label,
   trigger,
   items,
+  header,
   onRun,
   onClose,
 }: {
   label: string;
   trigger: React.RefObject<HTMLButtonElement | null>;
   items: ActionItem[];
+  header?: ReactNode;
   onRun: (item: ActionItem) => void;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const headerId = useId();
   const closeRef = useRef(onClose);
   useEffect(() => {
     closeRef.current = onClose;
@@ -220,9 +227,11 @@ function MenuPopover({
       ref={ref}
       role="menu"
       aria-label={label}
+      aria-describedby={header ? headerId : undefined}
       onKeyDown={onKeyDown}
       className="card3d fixed z-50 w-72 overflow-y-auto p-1.5 shadow-2xl"
     >
+      {header && <div id={headerId} role="none">{header}</div>}
       {items.map((item) => (
         <div key={item.key} role="none" className={item.divider ? "mt-1 border-t-2 border-cardline/60 pt-1" : undefined}>
           <MenuRow item={item} onRun={onRun} menu />

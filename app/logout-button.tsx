@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-export function LogoutButton() {
+export function useLogout() {
   const [busy, setBusy] = useState(false);
 
   async function logout() {
@@ -17,6 +17,12 @@ export function LogoutButton() {
     }
   }
 
+  return { busy, logout };
+}
+
+export function LogoutButton() {
+  const { busy, logout } = useLogout();
+
   return (
     <button
       type="button"
@@ -27,7 +33,6 @@ export function LogoutButton() {
       className="flex h-9 items-center gap-1.5 rounded-xl border-2 border-cardline bg-surface px-2.5 font-display text-xs font-extrabold text-ink-soft transition hover:bg-surface-soft hover:text-ink focus-visible:outline-2 focus-visible:outline-frog disabled:opacity-60"
     >
       <span aria-hidden="true">↩</span>
-      <span className="hidden xl:inline">{busy ? "Logging out…" : "Log out"}</span>
     </button>
   );
 }

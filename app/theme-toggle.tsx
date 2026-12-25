@@ -23,7 +23,7 @@ function subscribe(onChange: () => void) {
   };
 }
 
-export function ThemeToggle() {
+export function useTheme() {
   const theme = useSyncExternalStore(subscribe, currentTheme, () => "light" as Theme);
 
   const dark = theme === "dark";
@@ -33,6 +33,12 @@ export function ThemeToggle() {
     localStorage.setItem("daily-cart-theme", next);
     window.dispatchEvent(new Event("daily-cart-theme"));
   };
+
+  return { dark, toggle };
+}
+
+export function ThemeToggle() {
+  const { dark, toggle } = useTheme();
 
   return (
     <button

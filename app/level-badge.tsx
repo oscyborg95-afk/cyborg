@@ -74,9 +74,10 @@ export function LevelBadge() {
   if (!metrics) return null;
 
   const goalDone = metrics.shippedToday >= metrics.dailyGoal;
+  const progress = `${metrics.levelCount.toLocaleString("en")}/${metrics.levelTarget.toLocaleString("en")}`;
 
   return (
-    <div className="flex items-center gap-2">
+    <div data-badges className="flex items-center gap-1.5 whitespace-nowrap">
       {/* Today's goal — the daily hook, visible on every page. */}
       <span
         title={
@@ -85,7 +86,7 @@ export function LevelBadge() {
             : `Ship ${metrics.dailyGoal - metrics.shippedToday} more today to hit your goal`
         }
         className={
-          "flex items-center gap-1 rounded-full px-2.5 py-1 font-display text-sm font-extrabold " +
+          "flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 font-display text-sm font-extrabold " +
           (goalDone ? "bg-gold/30 text-gold-dark" : "bg-pond text-frog-dark")
         }
       >
@@ -99,23 +100,25 @@ export function LevelBadge() {
               : `${metrics.dispatchStreakDays}-day dispatch streak — safe for today`
           }
           className={
-            "flex items-center gap-0.5 rounded-full px-2 py-1 font-display text-sm font-extrabold " +
+            "flex shrink-0 items-center gap-0.5 rounded-full px-2 py-1 font-display text-sm font-extrabold " +
             (metrics.streakAtRisk
-              ? "animate-pulse bg-[#fdecec] text-[#c04545]"
+              ? "bg-danger-bg text-ink ring-2 ring-inset ring-danger-ink"
               : "bg-flame-tint text-flame-dark")
           }
         >
-          <Flame size={18} dim={metrics.streakAtRisk} />
+          <Flame size={18} />
           {metrics.dispatchStreakDays}
           {metrics.streakAtRisk && <span className="ml-0.5">!</span>}
         </span>
       )}
-      <span className="flex items-center gap-1.5 rounded-full bg-gold/20 px-3 py-1 font-display text-sm font-extrabold text-ink">
-        <span>🏆</span>
+      {/* Tight header: the progress goes first, then the whole chip. */}
+      <span
+        title={`Level ${metrics.level}: ${progress}`}
+        className="flex shrink-0 items-center gap-1.5 rounded-full bg-gold/20 px-2.5 py-1 font-display text-sm font-extrabold text-ink @max-[23rem]/brand:hidden"
+      >
+        <span aria-hidden="true">🏆</span>
         Lv {metrics.level}
-        <span className="text-ink-soft">
-          {metrics.levelCount}/{metrics.levelTarget}
-        </span>
+        <span className="text-ink-soft md:max-[60rem]:hidden @max-[33rem]/brand:hidden">{progress}</span>
       </span>
     </div>
   );
