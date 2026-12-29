@@ -831,8 +831,7 @@ const {
   isJidStatusBroadcast,
   proto,
 } = require("baileys");
-const NodeCacheModule = require("@cacheable/node-cache");
-const NodeCache = NodeCacheModule.default || NodeCacheModule;
+const { SignalKeyCache } = require("./signal-cache");
 const pino = require("pino");
 const QRCode = require("qrcode");
 
@@ -842,7 +841,8 @@ const logger = pino({ level: "warn" });
 // dedicated single-tenant worker to re-download multi-KB Signal session and
 // LID-mapping JSON blobs from Supabase all day long. Keep active keys cached in
 // RAM for 6 hours instead (flushed on account logout/clear).
-const SIGNAL_KEY_CACHE_TTL_SECONDS = 6 * 60 * 60;
+const SIGNAL_KEY_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const SIGNAL_KEY_CACHE_MAX = 5_000;
 
 // --- Store: Postgres when DATABASE_URL is set, otherwise in-memory ----------
 
@@ -1125,11 +1125,16 @@ async function usePostgresAuthState() {
     const serialized = JSON.stringify(creds, BufferJSON.replacer);
     if (serialized === lastCredsJson) return;
     lastCredsJson = serialized;
-    await pool.query(
-      `insert into wa_auth (id, data) values ('creds', $1)
-       on conflict (id) do update set data = excluded.data`,
-      [serialized]
-    );
+    try {
+      await pool.query(
+        `insert into wa_auth (id, data) values ('creds', $1)
+         on conflict (id) do update set data = excluded.data`,
+        [serialized]
+      );
+    } catch (error) {
+      lastCredsJson = null; // not saved, so the next update must not skip it
+      throw error;
+    }
   };
   return {
     state: {
@@ -1358,11 +1363,9 @@ async function connectToWhatsApp() {
   ]);
   activeAuth = auth;
 
-  const signalKeyCache = new NodeCache({
-    stdTTL: SIGNAL_KEY_CACHE_TTL_SECONDS,
-    maxKeys: 10_000,
-    useClones: false,
-    deleteOnExpire: true,
+  const signalKeyCache = new SignalKeyCache({
+    ttlMs: SIGNAL_KEY_CACHE_TTL_MS,
+    maxKeys: SIGNAL_KEY_CACHE_MAX,
   });
 
   sock = makeWASocket({
