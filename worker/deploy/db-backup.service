@@ -1,0 +1,26 @@
+# Install: see db-backup.md
+[Unit]
+Description=Encrypted database backup to Oracle Object Storage
+After=network-online.target
+Wants=network-online.target
+# Three tries, then stop: each one downloads from Supabase.
+StartLimitIntervalSec=3h
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+User=ubuntu
+EnvironmentFile=/home/ubuntu/worker.env
+EnvironmentFile=/home/ubuntu/backup.env
+ExecStart=/home/ubuntu/db-backup.sh auto
+# Also covers a run that was killed or timed out.
+ExecStopPost=/bin/sh -c '[ "$$SERVICE_RESULT" = success ] || exec /home/ubuntu/db-backup.sh alert'
+TimeoutStartSec=45min
+PrivateTmp=yes
+# The WhatsApp worker shares this 1 GB machine and always comes first.
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=300M
+OOMScoreAdjust=900
+Restart=on-failure
+RestartSec=15min
