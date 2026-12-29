@@ -732,3 +732,13 @@ create table if not exists push_devices (
   auth       text not null,
   created_at timestamptz not null default now()
 );
+
+-- The last computed stats, shared by every server (lib/metrics-snapshot.ts).
+create table if not exists metrics_snapshot (
+  id       int primary key default 1 check (id = 1),
+  key      varchar(64) not null,
+  version  text not null,
+  built_at timestamptz not null,
+  metrics  jsonb not null
+);
+alter table metrics_snapshot enable row level security;

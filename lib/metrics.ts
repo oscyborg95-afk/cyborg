@@ -183,6 +183,7 @@ export interface Metrics {
   shippedToday: number;
   dailyGoal: number; // adaptive: beats your recent average, never crushing
   bestDay: number; // most packages ever shipped in one day
+  bestDayBefore: number; // the same record without today — what "beat your best" aims at
   cashInFlight: number; // COD value riding with the courier right now
   awaitingPayout: number; // COD delivered but not yet remitted by the courier
   awaitingPayoutCount: number;
@@ -245,6 +246,207 @@ const colomboWeekday = new Intl.DateTimeFormat("en-US", {
   weekday: "short",
 });
 
+function levelFor(levelCount: number) {
+  let level = 1;
+  let levelBase = 0;
+  let levelTarget = LEVELS[0];
+  for (let i = 0; i < LEVELS.length; i++) {
+    if (levelCount >= LEVELS[i]) {
+      level = i + 2;
+      levelBase = LEVELS[i];
+      levelTarget = LEVELS[i + 1] ?? LEVELS[i];
+    }
+  }
+  const span = Math.max(levelTarget - levelBase, 1);
+  const levelProgressPct = Math.min(100, Math.round(((levelCount - levelBase) / span) * 100));
+  return { level, levelBase, levelTarget, levelProgressPct };
+}
+
+function buildQuests(
+  shippedToday: number,
+  dailyGoal: number,
+  streak: number,
+  bestDayBefore: number
+): Quest[] {
+  return [
+    {
+      id: "daily-goal",
+      emoji: "📦",
+      label: `Ship ${dailyGoal} orders today`,
+      progress: Math.min(shippedToday, dailyGoal),
+      target: dailyGoal,
+      done: shippedToday >= dailyGoal,
+    },
+    {
+      id: "keep-flame",
+      emoji: "🔥",
+      label: streak > 0 ? `Keep the ${streak}-day flame alive` : "Light the flame — ship 1 order",
+      progress: Math.min(shippedToday, 1),
+      target: 1,
+      done: shippedToday >= 1,
+    },
+    {
+      id: "beat-record",
+      emoji: "🏅",
+      label: `Beat your best day (${bestDayBefore})`,
+      progress: Math.min(shippedToday, Math.max(bestDayBefore + 1, 2)),
+      target: Math.max(bestDayBefore + 1, 2),
+      done: shippedToday >= Math.max(bestDayBefore + 1, 2),
+    },
+  ];
+}
+
+const countBadge = (
+  id: string,
+  emoji: string,
+  name: string,
+  desc: string,
+  value: number,
+  target: number
+): Badge => ({
+  id,
+  emoji,
+  name,
+  desc,
+  earned: value >= target,
+  progress: Math.min(Math.round(value), target),
+  target,
+});
+
+// The badges driven by the live headline numbers (see applyLiveTotals).
+function headlineBadges({
+  totalPackages,
+  delivered,
+  bestStreak,
+  bestDay,
+  netWorth,
+}: {
+  totalPackages: number;
+  delivered: number;
+  bestStreak: number;
+  bestDay: number;
+  netWorth: number;
+}): Badge[] {
+  return [
+    // Dispatch volume
+    countBadge("first-flight", "🐣", "First Flight", "Dispatch your first package", totalPackages, 1),
+    countBadge("ten-pack", "📦", "Ten Pack", "Dispatch 10 packages", totalPackages, 10),
+    countBadge("road-warrior", "🚚", "Road Warrior", "Dispatch 50 packages", totalPackages, 50),
+    countBadge("century-club", "💯", "Century Club", "Dispatch 100 packages", totalPackages, 100),
+    countBadge("warehouse-boss", "🏭", "Warehouse Boss", "Dispatch 250 packages", totalPackages, 250),
+    countBadge("convoy-commander", "🚛", "Convoy Commander", "Dispatch 500 packages", totalPackages, 500),
+    countBadge("thousand-club", "🐉", "Thousand Club", "Dispatch 1,000 packages", totalPackages, 1000),
+    // Deliveries landed
+    countBadge("money-in", "✅", "Money In", "First delivered order", delivered, 1),
+    countBadge("ten-landed", "📬", "Ten Landed", "10 orders delivered", delivered, 10),
+    countBadge("fifty-landed", "🎯", "Sharp Shooter", "50 orders delivered", delivered, 50),
+    countBadge("delivery-century", "🏆", "Delivery Century", "100 orders delivered", delivered, 100),
+    countBadge("half-k-landed", "🌠", "Half-K Landed", "500 orders delivered", delivered, 500),
+    // Streaks
+    countBadge("warmed-up", "🔥", "Warmed Up", "3-day dispatch streak", bestStreak, 3),
+    countBadge("week-of-fire", "⚡", "Week of Fire", "7-day dispatch streak", bestStreak, 7),
+    countBadge("unstoppable", "🌋", "Unstoppable", "14-day dispatch streak", bestStreak, 14),
+    countBadge("habit-royalty", "👑", "Habit Royalty", "30-day dispatch streak", bestStreak, 30),
+    countBadge("diamond-streak", "💠", "Diamond Streak", "60-day dispatch streak", bestStreak, 60),
+    countBadge("eternal-flame", "🌞", "Eternal Flame", "100-day dispatch streak", bestStreak, 100),
+    // Single-day records
+    countBadge("big-day", "🌟", "Big Day", "5 packages in one day", bestDay, 5),
+    countBadge("mega-day", "🚀", "Mega Day", "10 packages in one day", bestDay, 10),
+    countBadge("beast-mode", "💪", "Beast Mode", "15 packages in one day", bestDay, 15),
+    countBadge("warehouse-inferno", "🧨", "Warehouse Inferno", "20 packages in one day", bestDay, 20),
+    // Net worth
+    countBadge("lakh-club", "💰", "Lakh Club", "Net worth over Rs. 100,000", netWorth, 100_000),
+    countBadge("half-million", "🪙", "Half-Million", "Net worth over Rs. 500,000", netWorth, 500_000),
+    countBadge("millionaire", "💎", "Millionaire", "Net worth over Rs. 1,000,000", netWorth, 1_000_000),
+    countBadge("tycoon", "🏰", "Tycoon", "Net worth over Rs. 5,000,000", netWorth, 5_000_000),
+  ];
+}
+
+// Totals Postgres can add up itself, so reading them costs one short row.
+export interface LiveTotals {
+  delivered: number;
+  returned: number;
+  totalPackages: number; // everything ever handed to a courier
+  shippedToday: number;
+  cashInFlight: number;
+  awaitingPayout: number;
+  awaitingPayoutCount: number;
+}
+
+// Brings saved metrics up to date without re-reading the order history. The
+// headline numbers (level, streak, quests, cash, stock) come out exactly as
+// computeMetrics would give them; the reports (P&L, months, districts,
+// customers, speed) stay as they were when the metrics were saved. Only valid
+// on the Colombo day the metrics were computed.
+export function applyLiveTotals(
+  saved: Metrics,
+  live: LiveTotals,
+  settings: BusinessSettings,
+  products: Product[]
+): Metrics {
+  const { shippedToday, totalPackages, delivered, cashInFlight, awaitingPayout } = live;
+  const streakBeforeToday = saved.dispatchStreakDays - (saved.shippedToday > 0 ? 1 : 0);
+  const streak = streakBeforeToday + (shippedToday > 0 ? 1 : 0);
+  const bestStreak = Math.max(saved.bestStreakDays, streak);
+  const bestDay = Math.max(saved.bestDayBefore, shippedToday);
+
+  const stockValue =
+    settings.stock_units * settings.stock_unit_cost +
+    products.reduce((sum, p) => sum + p.stock_units * p.unit_cost, 0);
+  const netWorth = settings.bank_cash + stockValue + cashInFlight + awaitingPayout;
+
+  const settled = delivered + live.returned;
+  const returnRate = settled > 0 ? live.returned / settled : 0;
+
+  const freshBadges = new Map(
+    headlineBadges({ totalPackages, delivered, bestStreak, bestDay, netWorth }).map((b) => [b.id, b])
+  );
+  const today = saved.days.at(-1)?.key;
+  const stockById = new Map(products.map((p) => [p.id, p.stock_units]));
+
+  return {
+    ...saved,
+    ...levelFor(totalPackages),
+    levelCount: totalPackages,
+    delivered,
+    totalPackages,
+    dispatchStreakDays: streak,
+    bestStreakDays: bestStreak,
+    streakAtRisk: streak > 0 && shippedToday === 0,
+    shippedToday,
+    bestDay,
+    cashInFlight,
+    awaitingPayout,
+    awaitingPayoutCount: live.awaitingPayoutCount,
+    stockUnits: settings.stock_units + products.reduce((sum, p) => sum + p.stock_units, 0),
+    netWorth,
+    netWorthBreakdown: { bankCash: settings.bank_cash, stockValue, cashInFlight, awaitingPayout },
+    quests: buildQuests(shippedToday, saved.dailyGoal, streak, saved.bestDayBefore),
+    badges: saved.badges.map((b) => freshBadges.get(b.id) ?? b),
+    days: saved.days.map((d) => (d.key === today ? { ...d, dispatched: shippedToday } : d)),
+    months: saved.months.map((m) =>
+      m.key === today?.slice(0, 7)
+        ? { ...m, shipped: m.shipped + shippedToday - saved.shippedToday }
+        : m
+    ),
+    reorder: saved.reorder
+      .map((r) => {
+        const stockUnits = stockById.get(r.productId) ?? r.stockUnits;
+        const coverDays = r.perDay > 0 ? stockUnits / r.perDay : null;
+        return { ...r, stockUnits, coverDays, urgent: coverDays !== null && coverDays < 7 };
+      })
+      .sort((a, b) => (a.coverDays ?? Infinity) - (b.coverDays ?? Infinity)),
+    cashFlow: {
+      ...saved.cashFlow,
+      collected: settings.bank_cash,
+      floating: cashInFlight + awaitingPayout,
+      tiedInStock: stockValue,
+      expectedLanding: cashInFlight * (1 - returnRate),
+      returnRatePct: Math.round(returnRate * 100),
+    },
+  };
+}
+
 export function computeMetrics(
   allOrders: Order[],
   allManifests: ShippingManifest[],
@@ -287,18 +489,7 @@ export function computeMetrics(
   // Level tracks shipped orders (everything handed to a courier), so it moves
   // as soon as you book — not days later when the courier marks it delivered.
   const levelCount = totalPackages;
-  let level = 1;
-  let levelBase = 0;
-  let levelTarget = LEVELS[0];
-  for (let i = 0; i < LEVELS.length; i++) {
-    if (levelCount >= LEVELS[i]) {
-      level = i + 2;
-      levelBase = LEVELS[i];
-      levelTarget = LEVELS[i + 1] ?? LEVELS[i];
-    }
-  }
-  const span = Math.max(levelTarget - levelBase, 1);
-  const levelProgressPct = Math.min(100, Math.round(((levelCount - levelBase) / span) * 100));
+  const { level, levelBase, levelTarget, levelProgressPct } = levelFor(levelCount);
 
   // Per-day shipment counts (local calendar days).
   const perDay = new Map<string, number>();
@@ -349,32 +540,7 @@ export function computeMetrics(
   }
   const dailyGoal = Math.min(15, Math.max(2, Math.ceil((last7 / 7) * 1.25)));
 
-  const quests: Quest[] = [
-    {
-      id: "daily-goal",
-      emoji: "📦",
-      label: `Ship ${dailyGoal} orders today`,
-      progress: Math.min(shippedToday, dailyGoal),
-      target: dailyGoal,
-      done: shippedToday >= dailyGoal,
-    },
-    {
-      id: "keep-flame",
-      emoji: "🔥",
-      label: streak > 0 ? `Keep the ${streak}-day flame alive` : "Light the flame — ship 1 order",
-      progress: Math.min(shippedToday, 1),
-      target: 1,
-      done: shippedToday >= 1,
-    },
-    {
-      id: "beat-record",
-      emoji: "🏅",
-      label: `Beat your best day (${bestDayBefore})`,
-      progress: Math.min(shippedToday, Math.max(bestDayBefore + 1, 2)),
-      target: Math.max(bestDayBefore + 1, 2),
-      done: shippedToday >= Math.max(bestDayBefore + 1, 2),
-    },
-  ];
+  const quests = buildQuests(shippedToday, dailyGoal, streak, bestDayBefore);
 
   const productStockValue = products.reduce((sum, p) => sum + p.stock_units * p.unit_cost, 0);
   const stockValue = settings.stock_units * settings.stock_unit_cost + productStockValue;
@@ -889,55 +1055,8 @@ export function computeMetrics(
 
   const lifetimeRevenue = totalRevenue;
 
-  const countBadge = (
-    id: string,
-    emoji: string,
-    name: string,
-    desc: string,
-    value: number,
-    target: number
-  ): Badge => ({
-    id,
-    emoji,
-    name,
-    desc,
-    earned: value >= target,
-    progress: Math.min(Math.round(value), target),
-    target,
-  });
-
   const badges: Badge[] = [
-    // Dispatch volume
-    countBadge("first-flight", "🐣", "First Flight", "Dispatch your first package", totalPackages, 1),
-    countBadge("ten-pack", "📦", "Ten Pack", "Dispatch 10 packages", totalPackages, 10),
-    countBadge("road-warrior", "🚚", "Road Warrior", "Dispatch 50 packages", totalPackages, 50),
-    countBadge("century-club", "💯", "Century Club", "Dispatch 100 packages", totalPackages, 100),
-    countBadge("warehouse-boss", "🏭", "Warehouse Boss", "Dispatch 250 packages", totalPackages, 250),
-    countBadge("convoy-commander", "🚛", "Convoy Commander", "Dispatch 500 packages", totalPackages, 500),
-    countBadge("thousand-club", "🐉", "Thousand Club", "Dispatch 1,000 packages", totalPackages, 1000),
-    // Deliveries landed
-    countBadge("money-in", "✅", "Money In", "First delivered order", delivered, 1),
-    countBadge("ten-landed", "📬", "Ten Landed", "10 orders delivered", delivered, 10),
-    countBadge("fifty-landed", "🎯", "Sharp Shooter", "50 orders delivered", delivered, 50),
-    countBadge("delivery-century", "🏆", "Delivery Century", "100 orders delivered", delivered, 100),
-    countBadge("half-k-landed", "🌠", "Half-K Landed", "500 orders delivered", delivered, 500),
-    // Streaks
-    countBadge("warmed-up", "🔥", "Warmed Up", "3-day dispatch streak", bestStreak, 3),
-    countBadge("week-of-fire", "⚡", "Week of Fire", "7-day dispatch streak", bestStreak, 7),
-    countBadge("unstoppable", "🌋", "Unstoppable", "14-day dispatch streak", bestStreak, 14),
-    countBadge("habit-royalty", "👑", "Habit Royalty", "30-day dispatch streak", bestStreak, 30),
-    countBadge("diamond-streak", "💠", "Diamond Streak", "60-day dispatch streak", bestStreak, 60),
-    countBadge("eternal-flame", "🌞", "Eternal Flame", "100-day dispatch streak", bestStreak, 100),
-    // Single-day records
-    countBadge("big-day", "🌟", "Big Day", "5 packages in one day", bestDay, 5),
-    countBadge("mega-day", "🚀", "Mega Day", "10 packages in one day", bestDay, 10),
-    countBadge("beast-mode", "💪", "Beast Mode", "15 packages in one day", bestDay, 15),
-    countBadge("warehouse-inferno", "🧨", "Warehouse Inferno", "20 packages in one day", bestDay, 20),
-    // Net worth
-    countBadge("lakh-club", "💰", "Lakh Club", "Net worth over Rs. 100,000", netWorth, 100_000),
-    countBadge("half-million", "🪙", "Half-Million", "Net worth over Rs. 500,000", netWorth, 500_000),
-    countBadge("millionaire", "💎", "Millionaire", "Net worth over Rs. 1,000,000", netWorth, 1_000_000),
-    countBadge("tycoon", "🏰", "Tycoon", "Net worth over Rs. 5,000,000", netWorth, 5_000_000),
+    ...headlineBadges({ totalPackages, delivered, bestStreak, bestDay, netWorth }),
     // Lifetime delivered revenue
     countBadge("first-lakh-sold", "💵", "First Lakh Sold", "Rs. 100,000 delivered lifetime", lifetimeRevenue, 100_000),
     countBadge("money-machine", "💸", "Money Machine", "Rs. 1,000,000 delivered lifetime", lifetimeRevenue, 1_000_000),
@@ -986,6 +1105,7 @@ export function computeMetrics(
     shippedToday,
     dailyGoal,
     bestDay,
+    bestDayBefore,
     cashInFlight,
     awaitingPayout,
     awaitingPayoutCount: awaitingPayoutOrders.length,

@@ -38,6 +38,7 @@ import {
   RETURN_RECHECK_DAYS,
   TERMINAL_DELIVERY_STATUSES,
 } from "./delivery-events.ts";
+import type { LiveTotals } from "./metrics.ts";
 import { getTenantSession, requireTenantSession } from "./tenant-context.ts";
 import { authorizedTenantSchema } from "./tenants.ts";
 import { markSchemaCurrent, schemaIsCurrent } from "./schema-once.ts";
@@ -711,6 +712,27 @@ export async function getMetricsDataVersion(): Promise<string | null> {
      ) as version`
   );
   return (rows[0]?.version as string) ?? null;
+}
+
+// The headline numbers behind /api/metrics, added up by Postgres so a dispatch
+// shows at once without downloading the order history. `day` is a Colombo date.
+export async function getMetricsLiveTotals(day: string): Promise<LiveTotals | null> {
+  if (!pool) return null;
+  const { rows } = await pool.query(
+    `select count(*) filter (where order_status = 'delivered')::int as "delivered",
+            count(*) filter (where order_status = 'returned')::int as "returned",
+            count(*) filter (where order_status not in ('pending', 'cancelled'))::int as "totalPackages",
+            coalesce(sum(total_cod) filter (where order_status = 'booked'), 0) as "cashInFlight",
+            coalesce(sum(total_cod) filter (where order_status = 'delivered' and remitted_at is null), 0) as "awaitingPayout",
+            count(*) filter (where order_status = 'delivered' and remitted_at is null)::int as "awaitingPayoutCount",
+            (select count(*)::int from shipping_manifests m join orders o on o.id = m.order_id
+              where o.order_status <> 'cancelled'
+                and m.created_at >= $1::date::timestamp at time zone 'Asia/Colombo'
+                and m.created_at < ($1::date + 1)::timestamp at time zone 'Asia/Colombo') as "shippedToday"
+       from orders`,
+    [day]
+  );
+  return rows[0] as LiveTotals;
 }
 
 export async function listCustomerOrders(phoneKeyValue: string): Promise<Order[]> {
