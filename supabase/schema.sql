@@ -691,3 +691,44 @@ create table if not exists order_notes (
 );
 create index if not exists idx_order_notes_order on order_notes(order_id);
 create index if not exists idx_order_notes_open_remind on order_notes(remind_on) where done_at is null and remind_on is not null;
+
+-- Courier branches the owner promised a customer to call (lib/branch-calls.ts).
+create table if not exists branch_calls (
+  id            uuid primary key default gen_random_uuid(),
+  order_id      uuid references orders(id) on delete cascade,
+  chat_id       varchar(80) not null default '',
+  phone_number  varchar not null default '',
+  customer_name varchar not null default '',
+  call_on       date not null,
+  promise       text not null default '',
+  source        varchar(10) not null, -- button | message
+  promised_at   timestamptz not null default now(),
+  attempts      int not null default 0,
+  retry_at      timestamptz,
+  outcome       varchar(20), -- coming_today | another_day | called | removed
+  delivery_on   date,
+  done_at       timestamptz
+);
+create unique index if not exists uq_branch_calls_open on branch_calls((coalesce(order_id::text, chat_id))) where done_at is null;
+create index if not exists idx_branch_calls_done on branch_calls(done_at desc) where done_at is not null;
+create table if not exists branch_call_reads (
+  message_id text primary key,
+  read_at    timestamptz not null default now()
+);
+create table if not exists branch_call_alerts (
+  key     varchar(120) primary key,
+  sent_at timestamptz not null default now()
+);
+
+-- Phones with alerts turned on, and the keys that sign them (lib/push.ts).
+create table if not exists push_keys (
+  id          int primary key default 1 check (id = 1),
+  public_key  text not null,
+  private_key text not null
+);
+create table if not exists push_devices (
+  endpoint   text primary key,
+  p256dh     text not null,
+  auth       text not null,
+  created_at timestamptz not null default now()
+);

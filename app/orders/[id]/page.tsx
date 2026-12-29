@@ -19,6 +19,7 @@ import { Froggy } from "../../components/froggy";
 import { HistoryCard, type HistoryOrder } from "../../components/customer-history";
 import { openGlobalSearch } from "../../components/global-search";
 import { Button, Card } from "../../components/ui";
+import { BranchCallButton } from "../../components/branch-call-button";
 import { OrderNotesPanel } from "../../components/order-notes";
 import { scanTime } from "@/lib/parcel-scan-policy";
 
@@ -278,6 +279,9 @@ export default function OrderViewPage() {
                   <p role="alert" className="rounded-xl bg-danger-bg px-3 py-2 text-sm font-bold text-danger-ink">{settleError}</p>
                 )}
                 {!selfDelivery && <BranchPanel branch={branchName} checking={liveState === "loading" && !branchName} />}
+                {!selfDelivery && order.order_status === "booked" && (
+                  <BranchCallButton key={order.id} orderId={order.id} className="min-h-11 !px-4 !py-2 !text-sm" />
+                )}
                 {liveState === "loading" && branchName && (
                   <p className="text-xs font-bold text-ink-soft">Checking the courier for updates…</p>
                 )}

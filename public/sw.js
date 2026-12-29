@@ -79,3 +79,41 @@ self.addEventListener("fetch", (event) => {
     )
   );
 });
+
+// Alerts sent by the server (lib/push.ts), e.g. "Call the branches".
+self.addEventListener("push", (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    // Still show something: a push that shows nothing gets alerts blocked.
+  }
+  event.waitUntil(
+    self.registration.showNotification(data.title || "Daily Cart", {
+      body: data.body || "",
+      tag: data.tag || "daily-cart",
+      // Ring again when a newer alert replaces an unread one.
+      renotify: true,
+      icon: "/icon-192.png",
+      vibrate: [200, 100, 200],
+      data: { url: data.url || "/" },
+    })
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const target = new URL(event.notification.data?.url || "/", self.location.origin);
+  if (target.origin !== self.location.origin) return;
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(async (windows) => {
+      const open = windows.find((client) => client.visibilityState === "visible") || windows[0];
+      if (!open) return self.clients.openWindow(target.href);
+      // A page this worker does not control yet cannot be navigated.
+      return open
+        .navigate(target.href)
+        .then((client) => (client || open).focus())
+        .catch(() => self.clients.openWindow(target.href));
+    })
+  );
+});

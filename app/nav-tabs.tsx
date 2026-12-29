@@ -23,6 +23,7 @@ const TOOL_GROUPS: readonly { category: string; items: readonly NavItem[] }[] = 
     category: "Delivery & Money",
     items: [
       { href: "/delivery", label: "Delivery desk", emoji: "☎️", desc: "Rescue calls & tracking health" },
+      { href: "/branch-calls", label: "Branch calls", emoji: "📞", desc: "Branches you promised to call" },
       { href: "/payouts", label: "Courier payouts", emoji: "💰", desc: "Payment invoices & settlements" },
       { href: "/bank-transfers", label: "Bank transfers", emoji: "🏦", desc: "Who paid, who didn't" },
       { href: "/invoices", label: "Invoices", emoji: "🖨️", desc: "Packing slips" },

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { runTrackingSync } from "@/app/api/track/sync/route";
 import { withExclusiveTrackingSync } from "@/lib/db";
+import { runBranchCalls } from "@/lib/branch-calls";
 import { colomboDate, queueOwnerDigest, type DigestKind } from "@/lib/owner-digest";
 import { processTrackingNotificationQueue } from "@/lib/tracking-notifications";
 import { withTenant } from "@/lib/tenant-context";
@@ -85,6 +86,10 @@ export async function GET(req: NextRequest) {
                     reason: err instanceof Error ? err.message : "Digest build failed",
                   }))) }
                 : null;
+              // Promises to call a courier branch, and the 9:15 alert about them.
+              const branchCalls = await runBranchCalls().catch((err) => ({
+                error: err instanceof Error ? err.message : "Branch calls failed",
+              }));
               const notifications = await processTrackingNotificationQueue(25);
               // Only reconcile with time actually left to do it in; a sync that
               // is going to time out anyway must not also cost us the next
@@ -98,6 +103,7 @@ export async function GET(req: NextRequest) {
                 tenantId: tenant.id,
                 colomboDate: colomboDate(),
                 digest,
+                branchCalls,
                 notifications,
                 sync: syncable
                   ? await withExclusiveTrackingSync(() => runTrackingSync(syncBudget))

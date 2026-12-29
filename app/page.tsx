@@ -31,6 +31,7 @@ import type {
 } from "@/lib/types";
 import { Froggy } from "./components/froggy";
 import { isSelfDelivery } from "@/lib/self-delivery";
+import { BranchCallButton } from "./components/branch-call-button";
 import { useConfirm } from "./components/confirm-dialog";
 import { Button, Card, Confetti } from "./components/ui";
 import { CityPicker } from "./components/city-picker";
@@ -541,6 +542,25 @@ export default function Workspace() {
       .then((res) => (res.ok ? res.json() : { agreedCount: 0 }))
       .then((data: { agreedCount?: number }) => setMissedCount(data.agreedCount ?? 0))
       .catch(() => {});
+  }, []);
+
+  // Branches to call now. The inbox stays open all day, so keep it current.
+  const [branchCallsDue, setBranchCallsDue] = useState(0);
+  useEffect(() => {
+    const load = () => {
+      if (document.visibilityState !== "visible") return;
+      fetch("/api/branch-calls?view=count", { cache: "no-store" })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { due?: number } | null) => data && setBranchCallsDue(data.due ?? 0))
+        .catch(() => {});
+    };
+    load();
+    const timer = setInterval(load, 10 * 60_000);
+    document.addEventListener("visibilitychange", load);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", load);
+    };
   }, []);
 
   const activeChatIdRef = useRef<string | null>(null);
@@ -1588,6 +1608,14 @@ export default function Workspace() {
             &amp; nudge
           </button>
         )}
+        {branchCallsDue > 0 && (
+          <Link
+            href="/branch-calls"
+            className="border-b-2 border-cardline bg-sky-tint px-3 py-2 text-left font-display text-xs font-extrabold text-sky-dark transition hover:bg-sky-tint/70"
+          >
+            📞 {branchCallsDue} parcel{branchCallsDue === 1 ? "" : "s"} to call the branch about. See the list
+          </Link>
+        )}
         {missedCount > 0 && (
           <Link
             href="/missed-orders"
@@ -1703,6 +1731,7 @@ export default function Workspace() {
                   📦 Send tracking alert
                 </Button>
               )}
+              <BranchCallButton key={activeChat.id} chatId={activeChat.id} className="!px-3 !py-2 !text-xs" />
               <Button tone="ghost" onClick={quickDelayBonus} className="!px-3 !py-2 !text-xs">
                 🎁 Shipping delay bonus
               </Button>
