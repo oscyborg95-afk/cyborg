@@ -3806,6 +3806,30 @@ export async function listAdSpend(): Promise<AdSpend[]> {
     .slice(0, 60);
 }
 
+// Every logged day counts towards profit, but the reports only look at single
+// days back to the start of the month 14 days ago (`today` is a Colombo date).
+// Older months arrive as one total each, dated the 1st, so this stays small.
+export async function listAdSpendForMetrics(today: string): Promise<AdSpend[]> {
+  if (pool) {
+    try {
+      const { rows } = await pool.query(
+        `select case when day >= date_trunc('month', $1::date - 14)::date then day
+                     else date_trunc('month', day)::date end as day,
+                sum(amount) as amount
+           from ad_spend group by 1 order by 1 desc`,
+        [today]
+      );
+      return rows as AdSpend[];
+    } catch (err) {
+      if (isUndefinedTable(err)) return [];
+      throw err;
+    }
+  }
+  return [...memAdSpend.entries()]
+    .map(([day, amount]) => ({ day, amount }))
+    .sort((a, b) => b.day.localeCompare(a.day));
+}
+
 export async function upsertAdSpend(day: string, amount: number): Promise<void> {
   if (pool) {
     const write = () =>

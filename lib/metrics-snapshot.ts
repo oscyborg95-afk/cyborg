@@ -2,7 +2,7 @@ import { createHash } from "crypto";
 import {
   getMetricsDataVersion,
   getMetricsLiveTotals,
-  listAdSpend,
+  listAdSpendForMetrics,
   listAllOrdersForMetrics,
   listManifestDispatches,
   listProducts,
@@ -135,7 +135,7 @@ export async function loadMetrics(settings: BusinessSettings): Promise<Metrics> 
   const day = colomboDay.format(new Date());
   const [products, adSpend, version, live] = await Promise.all([
     listProducts(),
-    listAdSpend(),
+    listAdSpendForMetrics(day),
     getMetricsDataVersion().catch(() => null),
     getMetricsLiveTotals(day).catch(() => null),
   ]);
