@@ -153,8 +153,8 @@ function Profit({ metrics }: { metrics: Metrics }) {
         <p>Revenue counts when a parcel is delivered, not when it ships.</p>
         <p>
           Product cost uses each product&rsquo;s unit cost in <a {...hashLink("shop")} className="text-sky-dark underline">Shop</a>. Courier
-          fees come from your <a {...hashLink("setup/courier")} className="text-sky-dark underline">courier rates</a>. Set both to make
-          these numbers real.
+          fees come from your <a {...hashLink("setup/courier")} className="text-sky-dark underline">courier rates</a>, plus the 1% Trans
+          Express keeps from the cash it collects. Set both to make these numbers real.
         </p>
       </HowItWorks>
     </section>

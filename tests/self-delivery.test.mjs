@@ -114,7 +114,8 @@ test("reports charge no courier fee for own deliveries", async () => {
     const events = orders.map((o) => ({ id: o.id, order_id: o.id, checkpoint: "", outcome: o.order_status, created_at: now }));
     return computeMetrics(orders, manifests, settings, [], events);
   };
-  assert.equal(run("Trans Express").pnl.month.courierCost, 550);
+  // Delivery 350 + 1% of the 2350 collected + return 200.
+  assert.equal(run("Trans Express").pnl.month.courierCost, 573.5);
   const own = run("Own delivery");
   assert.equal(own.pnl.month.courierCost, 0);
   assert.equal(own.pnl.month.revenue, 2350);

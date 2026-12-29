@@ -25,7 +25,7 @@ import type { AdSpend, BusinessSettings, Product } from "./types.ts";
 // are laid over it live (applyLiveTotals).
 const MAX_AGE_MS = 60 * 60_000;
 // Bump when Metrics changes shape or meaning, so older saved copies are dropped.
-const FORMAT = 1;
+const FORMAT = 2;
 
 interface Snapshot {
   key: string;

@@ -7,6 +7,7 @@ import type {
   TrackingEvent,
 } from "./types";
 import { courierCostFor } from "./districts.ts";
+import { DEFAULT_COMMISSION_RATE } from "./payout-estimate.ts";
 import { isTerminalCourierReturn } from "./courier-status.ts";
 import { bankPaymentOf, orderRevenue, paymentMethodOf } from "./payments.ts";
 import { phoneKey } from "./risk.ts";
@@ -73,7 +74,7 @@ export interface PnlWindow {
   label: string; // "This month" / "Last 7 days"
   revenue: number; // delivered COD in the window
   cogs: number; // product unit cost × qty on delivered orders
-  courierCost: number; // courier fees on delivered + returned parcels
+  courierCost: number; // delivery fees + COD commission on delivered parcels, plus return fees
   adSpend: number; // ad spend logged in the window
   netProfit: number; // revenue − cogs − courierCost − adSpend
   marginPct: number; // netProfit / revenue (0 when no revenue)
@@ -470,10 +471,13 @@ export function computeMetrics(
   const orderById = new Map(orders.map((o) => [o.id, o]));
   // Parcels the owner drops off personally cost no courier fee either way.
   const selfDelivered = new Set(manifests.filter(isSelfDelivery).map((m) => m.order_id));
+  // On top of the delivery fee the courier keeps a commission on the cash it
+  // collects, so prepaid and replacement parcels (COD 0) pay none.
   const deliveryFee = (o: Order): number =>
     selfDelivered.has(o.id)
       ? 0
-      : courierCostFor(o.district, settings.courier_cost_base, settings.courier_cost_overrides);
+      : courierCostFor(o.district, settings.courier_cost_base, settings.courier_cost_overrides) +
+        Number(o.total_cod) * DEFAULT_COMMISSION_RATE;
   const returnFee = (orderId: string): number =>
     selfDelivered.has(orderId) ? 0 : Number(settings.courier_return_cost);
   const delivered = orders.filter((o) => o.order_status === "delivered").length;

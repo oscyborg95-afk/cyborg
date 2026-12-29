@@ -126,9 +126,12 @@ test("a bank-transfer sale is revenue, not a loss disguised as a discount", () =
     delivered
   );
 
-  // Same money in, so the same profit — the payment rail must not change it.
+  // Same money in. The only difference is the courier's 1% commission, which it
+  // takes from cash it collects and so never from a transfer.
   assert.equal(asTransfer.revenue, asCod.revenue);
-  assert.equal(asTransfer.netProfit, asCod.netProfit);
+  assert.equal(asTransfer.courierCost, 350);
+  assert.equal(asCod.courierCost, 350 + 29);
+  assert.equal(asTransfer.netProfit - asCod.netProfit, 29);
   assert.ok(asTransfer.netProfit > 0);
 });
 
