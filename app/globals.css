@@ -57,6 +57,7 @@
 
   --animate-bob: bob 2.8s ease-in-out infinite;
   --animate-bob-slow: bob 4s ease-in-out infinite;
+  --animate-hop: hop 0.42s ease-in-out both;
   --animate-pop: pop 0.35s cubic-bezier(0.18, 0.89, 0.32, 1.28) both;
   --animate-flicker: flicker 1.6s ease-in-out infinite;
   --animate-shimmer: shimmer 2.2s linear infinite;
@@ -120,6 +121,23 @@
   }
   50% {
     text-shadow: 0 0 24px rgba(255, 200, 0, 0.55);
+  }
+}
+
+/* Cash jumping to the next lily pad on the Quest page. */
+@keyframes hop {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  15% {
+    transform: translateY(2px) scale(1.08, 0.9);
+  }
+  50% {
+    transform: translateY(-22px) scale(0.96, 1.06);
+  }
+  88% {
+    transform: translateY(2px) scale(1.06, 0.92);
   }
 }
 

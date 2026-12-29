@@ -61,12 +61,12 @@ export function Froggy({
 
         {/* pupils by mood */}
         {mood === "sleepy" ? (
-          <g stroke="var(--color-ink)" strokeWidth="3" strokeLinecap="round">
+          <g stroke="var(--color-on-bright)" strokeWidth="3" strokeLinecap="round">
             <path d="M32 34 q8 6 16 0" fill="none" />
             <path d="M72 34 q8 6 16 0" fill="none" />
           </g>
         ) : (
-          <g fill="var(--color-ink)">
+          <g fill="var(--color-on-bright)">
             <circle cx={40} cy={mood === "thinking" ? 27 : 35} r="6" />
             <circle cx={80} cy={mood === "thinking" ? 27 : 35} r="6" />
             <circle cx={38} cy={mood === "thinking" ? 25 : 33} r="2" fill="#fff" />
@@ -85,13 +85,13 @@ export function Froggy({
         {mood === "celebrate" ? (
           <path d="M44 66 q16 24 32 0 q-16 10 -32 0 z" fill="#b93b52" />
         ) : mood === "happy" ? (
-          <path d="M42 64 q18 20 36 0" fill="none" stroke="var(--color-ink)" strokeWidth="4" strokeLinecap="round" />
+          <path d="M42 64 q18 20 36 0" fill="none" stroke="var(--color-on-bright)" strokeWidth="4" strokeLinecap="round" />
         ) : mood === "thinking" ? (
-          <path d="M52 70 q8 4 16 0" fill="none" stroke="var(--color-ink)" strokeWidth="4" strokeLinecap="round" />
+          <path d="M52 70 q8 4 16 0" fill="none" stroke="var(--color-on-bright)" strokeWidth="4" strokeLinecap="round" />
         ) : mood === "sleepy" ? (
-          <path d="M50 70 q10 3 20 0" fill="none" stroke="var(--color-ink)" strokeWidth="4" strokeLinecap="round" />
+          <path d="M50 70 q10 3 20 0" fill="none" stroke="var(--color-on-bright)" strokeWidth="4" strokeLinecap="round" />
         ) : (
-          <path d="M46 66 q14 12 28 0" fill="none" stroke="var(--color-ink)" strokeWidth="4" strokeLinecap="round" />
+          <path d="M46 66 q14 12 28 0" fill="none" stroke="var(--color-on-bright)" strokeWidth="4" strokeLinecap="round" />
         )}
 
         {mood === "sleepy" && (

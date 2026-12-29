@@ -152,8 +152,8 @@ export function useWelcomePhotos(): WelcomePhotosState {
   return { configured, media, busySlot, error, upload, remove, move };
 }
 
-const smallButton =
-  "flex h-7 w-7 items-center justify-center rounded-md bg-surface/90 font-display text-xs font-extrabold text-ink shadow disabled:opacity-30";
+const photoButton =
+  "flex h-11 flex-1 items-center justify-center font-display text-lg font-extrabold text-ink outline-none hover:bg-surface-soft focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-frog disabled:opacity-30";
 
 export function WelcomePhotoPicker({ slot, state }: { slot: number; state: WelcomePhotosState }) {
   const input = useRef<HTMLInputElement>(null);
@@ -162,14 +162,6 @@ export function WelcomePhotoPicker({ slot, state }: { slot: number; state: Welco
   const room = WELCOME_PHOTOS_PER_BOX - album.length;
   const totalUsed = state.media.length;
 
-  if (state.configured === false) {
-    return (
-      <p className="mt-2 font-display text-xs font-bold text-ink-soft">
-        📷 Photos need storage — add OCI_MEDIA_PAR_URL to the app&rsquo;s environment variables.
-      </p>
-    );
-  }
-
   return (
     <div className="mt-2">
       {album.length > 0 && (
@@ -177,20 +169,20 @@ export function WelcomePhotoPicker({ slot, state }: { slot: number; state: Welco
           {album.map((m, i) => (
             <div
               key={m.id}
-              className="relative h-20 w-20 overflow-hidden rounded-lg border-2 border-cardline bg-surface"
+              className="relative w-[8.5rem] overflow-hidden rounded-xl border-2 border-cardline bg-surface"
             >
               {/* eslint-disable-next-line @next/next/no-img-element -- private preview served by our own route */}
-              <img src={`/api/welcome/photos/${m.id}`} alt={`Photo ${i + 1}`} className="h-full w-full object-cover" />
+              <img src={`/api/welcome/photos/${m.id}`} alt={`Photo ${i + 1}`} className="h-24 w-full object-cover" />
               <span className="absolute left-1 top-1 rounded bg-black/70 px-1 font-display text-xs font-extrabold text-white">
                 {i + 1}
               </span>
-              <div className="absolute inset-x-1 bottom-1 flex justify-between gap-1">
+              <div className="flex">
                 <button
                   type="button"
                   aria-label="Move earlier"
                   disabled={busy || i === 0}
                   onClick={() => void state.move(m.id, -1)}
-                  className={smallButton}
+                  className={photoButton}
                 >
                   ‹
                 </button>
@@ -199,7 +191,7 @@ export function WelcomePhotoPicker({ slot, state }: { slot: number; state: Welco
                   aria-label="Remove photo"
                   disabled={busy}
                   onClick={() => void state.remove(m.id)}
-                  className={`${smallButton} text-flame-dark`}
+                  className={`${photoButton} text-flame-dark`}
                 >
                   ✕
                 </button>
@@ -208,7 +200,7 @@ export function WelcomePhotoPicker({ slot, state }: { slot: number; state: Welco
                   aria-label="Move later"
                   disabled={busy || i === album.length - 1}
                   onClick={() => void state.move(m.id, 1)}
-                  className={smallButton}
+                  className={photoButton}
                 >
                   ›
                 </button>
@@ -234,13 +226,13 @@ export function WelcomePhotoPicker({ slot, state }: { slot: number; state: Welco
           type="button"
           disabled={busy || state.configured === null || room <= 0}
           onClick={() => input.current?.click()}
-          className="min-h-11 rounded-lg border-2 border-cardline bg-surface px-3 font-display text-sm font-bold text-ink hover:border-frog disabled:opacity-50 sm:min-h-0 sm:py-1 sm:text-xs"
+          className="min-h-11 rounded-lg border-2 border-cardline bg-surface px-3 font-display text-sm font-bold text-ink outline-none hover:border-frog focus-visible:ring-2 focus-visible:ring-frog disabled:opacity-50"
         >
           {busy ? "Working…" : album.length ? "📷 Add more photos" : "📷 Add photos"}
         </button>
         <span className="font-display text-xs font-bold text-ink-soft">
           {album.length > 0
-            ? `${album.length}/${WELCOME_PHOTOS_PER_BOX} — sent as one album; this box's text is the first photo's caption.`
+            ? `${album.length}/${WELCOME_PHOTOS_PER_BOX} photos, sent as one album. This box's text is the first photo's caption.`
             : `Up to ${WELCOME_PHOTOS_PER_BOX} photos, sent as one album.`}
           {totalUsed > WELCOME_PHOTOS_TOTAL &&
             ` Only the first ${WELCOME_PHOTOS_TOTAL} photos of the whole welcome are sent.`}

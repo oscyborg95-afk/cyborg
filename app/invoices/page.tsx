@@ -609,7 +609,7 @@ export default function InvoicesPage() {
           <Card className="!border-flame bg-flame-tint p-4">
             <p className="font-display text-sm font-bold text-ink">
               🏪 Your business name &amp; address are empty — they print on every invoice. Fill
-              them in on the <a href="/analytics" className="text-flame-dark underline">Quest page settings</a>.
+              them in on the <a href="/analytics#setup/profile" className="text-flame-dark underline">Quest page settings</a>.
             </p>
           </Card>
         )}

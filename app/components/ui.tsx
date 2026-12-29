@@ -5,6 +5,7 @@ import {
   useEffect,
   useState,
   type ButtonHTMLAttributes,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 
@@ -151,44 +152,35 @@ const CONFETTI_COLORS = [
 ];
 
 export function Confetti({ count = 90, run = true }: { count?: number; run?: boolean }) {
-  const [pieces, setPieces] = useState<number[]>([]);
+  const [pieces, setPieces] = useState<CSSProperties[]>([]);
   useEffect(() => {
     if (!run) return;
-    setPieces(Array.from({ length: count }, (_, i) => i));
-    const t = setTimeout(() => setPieces([]), 3600);
-    return () => clearTimeout(t);
+    const start = setTimeout(
+      () =>
+        setPieces(
+          Array.from({ length: count }, (_, i) => ({
+            left: `${Math.random() * 100}%`,
+            background: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
+            borderRadius: Math.random() > 0.5 ? "50%" : "3px",
+            animationDelay: `${Math.random() * 0.6}s`,
+            animationDuration: `${2.2 + Math.random() * 1.4}s`,
+          }))
+        ),
+      0
+    );
+    const end = setTimeout(() => setPieces([]), 3600);
+    return () => {
+      clearTimeout(start);
+      clearTimeout(end);
+    };
   }, [run, count]);
 
-  if (pieces.length === 0) return null;
-  return (
-    <>
-      {pieces.map((i) => {
-        const left = Math.random() * 100;
-        const delay = Math.random() * 0.6;
-        const duration = 2.2 + Math.random() * 1.4;
-        const color = CONFETTI_COLORS[i % CONFETTI_COLORS.length];
-        const rounded = Math.random() > 0.5;
-        return (
-          <span
-            key={i}
-            className="confetti-piece"
-            style={{
-              left: `${left}%`,
-              background: color,
-              borderRadius: rounded ? "50%" : "3px",
-              animationDelay: `${delay}s`,
-              animationDuration: `${duration}s`,
-            }}
-          />
-        );
-      })}
-    </>
-  );
+  return pieces.map((style, i) => <span key={i} className="confetti-piece" style={style} />);
 }
 
 // ---- Activity bar chart --------------------------------------------------
-// Duolingo-style 14-day chart: chunky rounded bars that grow in on mount,
-// today highlighted, daily-goal line to beat. Pure CSS transitions, no libs.
+// The last 14 days on one screen width. Bars alone can't carry numbers at phone
+// size, so tapping a day reads it out above the chart. Pure CSS, no libs.
 
 export interface ChartDay {
   key: string;
@@ -198,108 +190,95 @@ export interface ChartDay {
   returned: number;
 }
 
+const PLOT_HEIGHT = "h-36 lg:h-48";
+
 export function ActivityChart({
   days,
   goal,
-  height = 148,
 }: {
   days: ChartDay[];
   goal: number;
-  height?: number;
 }) {
   const [grown, setGrown] = useState(false);
+  const [pickedKey, setPickedKey] = useState<string | null>(null);
   useEffect(() => {
     const t = setTimeout(() => setGrown(true), 60); // let bars mount at 0 first
     return () => clearTimeout(t);
   }, []);
 
+  const today = days[days.length - 1];
+  if (!today) return null;
+  const picked = days.find((d) => d.key === pickedKey) ?? today;
   const max = Math.max(goal, ...days.map((d) => Math.max(d.dispatched, d.delivered)), 4);
-  const px = (n: number) => (grown ? Math.round((n / max) * height) : 0);
-  const today = days[days.length - 1]?.key;
+  const deepest = Math.max(...days.map((d) => d.returned));
+  // Returns hang below the line on the same scale as the parcels above it.
+  const above = (max / (max + deepest)) * 100;
+  const dayName = (d: ChartDay) =>
+    d.key === today.key
+      ? "Today"
+      : new Date(`${d.key}T12:00:00Z`).toLocaleDateString("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" });
+  const summary = (d: ChartDay) => `${d.dispatched} dispatched, ${d.delivered} delivered, ${d.returned} returned`;
+
+  const bar = (value: number, of: number, color: string, delay: number, shape = "w-1/2 max-w-4 rounded-t-[5px]") => (
+    <span
+      className={shape}
+      style={{
+        height: grown ? `${(value / of) * 100}%` : 0,
+        minHeight: value > 0 ? 6 : 2,
+        background: color,
+        opacity: value > 0 ? 1 : 0.25,
+        transition: `height 0.7s cubic-bezier(0.22,1,0.36,1) ${delay}s`,
+      }}
+    />
+  );
 
   return (
     <div>
-      <div className="relative" style={{ height: height + 26 }}>
-        {/* goal line */}
-        <div
-          className="absolute inset-x-0 z-0 border-t-2 border-dashed border-gold"
-          style={{ bottom: 26 + Math.round((goal / max) * height), transition: "bottom 0.8s" }}
-        >
-          <span className="absolute -top-4 right-0 font-display text-xs font-extrabold text-gold-dark">
-            🎯 goal {goal}
-          </span>
+      <p className="mb-3 text-sm font-bold text-ink-soft" aria-live="polite">
+        <strong className="font-display font-extrabold text-ink">{dayName(picked)}:</strong> {summary(picked)}
+      </p>
+      <div className="relative">
+        <div aria-hidden="true" className={`pointer-events-none absolute inset-x-0 top-0 z-10 ${PLOT_HEIGHT}`}>
+          <div className="absolute inset-x-0 border-t-2 border-dashed border-gold-dark/60" style={{ top: `${(1 - goal / max) * above}%` }} />
+          <div className="absolute inset-x-0 border-t-2 border-cardline" style={{ top: `${above}%` }} />
         </div>
-
-        <div className="absolute inset-0 z-10 flex items-end justify-between gap-1">
-          {days.map((d, i) => {
-            const isToday = d.key === today;
-            return (
-              <div
-                key={d.key}
-                className="flex flex-1 flex-col items-center gap-1"
-                title={`${d.key} — ${d.dispatched} dispatched, ${d.delivered} delivered${d.returned ? `, ${d.returned} returned` : ""}`}
-              >
-                <div className="flex h-full w-full items-end justify-center gap-[3px]">
-                  {/* dispatched */}
-                  <div className="flex w-1/2 max-w-4 flex-col items-center justify-end">
-                    {d.dispatched > 0 && grown && (
-                      <span className="font-display text-xs font-extrabold leading-none text-frog-dark">
-                        {d.dispatched}
-                      </span>
-                    )}
-                    <div
-                      className="w-full rounded-t-md rounded-b-sm"
-                      style={{
-                        height: px(d.dispatched),
-                        minHeight: d.dispatched > 0 ? 6 : 2,
-                        background: isToday ? "var(--color-gold)" : "var(--color-frog)",
-                        opacity: d.dispatched > 0 ? 1 : 0.15,
-                        transition: `height 0.7s cubic-bezier(0.22,1,0.36,1) ${i * 0.04}s`,
-                      }}
-                    />
-                  </div>
-                  {/* delivered */}
-                  <div className="flex w-1/2 max-w-4 flex-col items-center justify-end">
-                    <div
-                      className="w-full rounded-t-md rounded-b-sm"
-                      style={{
-                        height: px(d.delivered),
-                        minHeight: d.delivered > 0 ? 6 : 2,
-                        background: "var(--color-sky)",
-                        opacity: d.delivered > 0 ? 1 : 0.15,
-                        transition: `height 0.7s cubic-bezier(0.22,1,0.36,1) ${i * 0.04 + 0.1}s`,
-                      }}
-                    />
-                  </div>
-                </div>
-                <span
-                  className={
-                    "font-display text-xs font-extrabold " +
-                    (isToday ? "rounded-md bg-gold/25 px-1 text-gold-dark" : "text-ink-soft")
-                  }
-                >
-                  {isToday ? "Today" : d.label}
-                  {d.returned > 0 && <span title={`${d.returned} returned`}> ⚠️</span>}
+        <div className="grid" style={{ gridTemplateColumns: `repeat(${days.length}, minmax(0, 1fr))` }}>
+          {days.map((d, i) => (
+            <button
+              key={d.key}
+              type="button"
+              aria-pressed={d.key === picked.key}
+              aria-label={`${dayName(d)}: ${summary(d)}`}
+              onClick={() => setPickedKey(d.key)}
+              className={`min-w-0 rounded-lg pb-1 outline-none focus-visible:ring-2 focus-visible:ring-frog ${
+                d.key === picked.key ? "bg-surface-soft" : "hover:bg-surface-soft/60"
+              }`}
+            >
+              <span className={`flex flex-col ${PLOT_HEIGHT}`}>
+                <span className="flex min-h-0 items-end justify-center gap-0.5 px-0.5" style={{ height: `${above}%` }}>
+                  {bar(d.dispatched, max, d === today ? "var(--color-gold)" : "var(--color-frog)", i * 0.04)}
+                  {bar(d.delivered, max, "var(--color-sky)", i * 0.04 + 0.1)}
                 </span>
-              </div>
-            );
-          })}
+                <span className="flex min-h-0 flex-1 justify-center px-0.5">
+                  {d.returned > 0 && bar(d.returned, deepest, "var(--color-flame)", i * 0.04 + 0.2, "w-full max-w-[2.125rem] rounded-b-[5px]")}
+                </span>
+              </span>
+              <span className="mt-1.5 block font-display text-xs font-bold leading-4 text-ink-soft">
+                <span className="sm:hidden">{d.label.slice(0, 1)}</span>
+                <span className="hidden sm:inline">{d.label}</span>
+                <span className="block font-extrabold tabular-nums text-ink">{Number(d.key.slice(-2))}</span>
+              </span>
+            </button>
+          ))}
         </div>
       </div>
-      <div className="mt-2 flex justify-center gap-4 font-display text-xs font-bold text-ink-soft">
-        <span>
-          <span className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-frog align-middle" />
-          Dispatched
-        </span>
-        <span>
-          <span className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-sky align-middle" />
-          Delivered
-        </span>
-        <span>
-          <span className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-gold align-middle" />
-          Today
-        </span>
-      </div>
+      <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs font-bold text-ink-soft">
+        <li><span className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-frog align-middle" />Dispatched</li>
+        <li><span className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-gold align-middle" />Today</li>
+        <li><span className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-sky align-middle" />Delivered</li>
+        <li><span className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-flame align-middle" />Returned, below the line</li>
+        <li><span className="mr-1 inline-block w-4 border-t-2 border-dashed border-gold-dark/60 align-middle" />Daily goal {goal}</li>
+      </ul>
     </div>
   );
 }

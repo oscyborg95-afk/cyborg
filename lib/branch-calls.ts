@@ -450,7 +450,7 @@ async function closeCalled(chatId: string, ts: number): Promise<number> {
 async function scanOwnMessages(now: number): Promise<{ added: number; closed: number }> {
   if (!usingSupabase || !(await hasOwnChats())) return { added: 0, closed: 0 };
   // The database does the filtering, and each message is fetched only once:
-  // this runs every two minutes on a plan with a small download allowance.
+  // this runs every ten minutes on a plan with a small download allowance.
   const { rows } = await queryDatabase<{ id: string; jid: string; ts: string; body: string; nearby: string }>(
     `select m.id, m.jid, m.ts, m.body,
             (select left(string_agg(n.body, ' ' order by n.ts), 260) from wa_messages n
@@ -540,7 +540,7 @@ export async function sendDueAlerts(now = Date.now(), send: Send = sendPush): Pr
   return null;
 }
 
-/** One tick: pick up new promises, then alert if it is time. Called every couple of minutes. */
+/** One tick: pick up new promises, then alert if it is time. The worker calls it every 10 minutes. */
 export async function runBranchCalls(now = Date.now()): Promise<{ added: number; closed: number; alert: string | null }> {
   if (usingSupabase) await ensureBranchCallSchema();
   // Reading messages must never cost the owner their alert.
